@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+
+test('Reguła Zero AI Slop jest zapisana w AGENTS.md i brak emotikon w UI Next.js', () => {
+  const agents = fs.readFileSync(path.join(rootDir, 'AGENTS.md'), 'utf8');
+  assert.ok(agents.includes('Zero AI Slop'));
+
+  const dashboardTsx = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'EnergyDashboard.tsx'),
+    'utf8',
+  );
+  // Sprawdzenie, że w głównym komponencie UI nie ma losowych emotikon AI slop
+  assert.equal(/[⚡🧺🍽️🔋🚗🖨️📤🏢🏠☀️]/.test(dashboardTsx), false);
+});
+
+test('Konfiguracja Next.js zawiera wszystkie wymagane nagłówki bezpieczeństwa', () => {
+  const nextConfig = fs.readFileSync(path.join(rootDir, 'next.config.ts'), 'utf8');
+  assert.ok(nextConfig.includes('Content-Security-Policy'));
+  assert.ok(nextConfig.includes('X-Frame-Options'));
+  assert.ok(nextConfig.includes('X-Content-Type-Options'));
+  assert.ok(nextConfig.includes('Referrer-Policy'));
+  assert.ok(nextConfig.includes('Permissions-Policy'));
+  assert.ok(nextConfig.includes('poweredByHeader: false'));
+});
+
+test('Plik logo.svg oraz manifest.json (PWA) istnieją i są poprawne', () => {
+  const svg = fs.readFileSync(path.join(rootDir, 'public', 'logo.svg'), 'utf8');
+  assert.ok(svg.includes('<svg'));
+  assert.ok(svg.includes('</svg>'));
+
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'public', 'manifest.json'), 'utf8'),
+  );
+  assert.equal(manifest.short_name, 'TaniPrąd');
+  assert.equal(manifest.display, 'standalone');
+});
+
+test('Wszystkie podstrony SEO i JSON-LD są zdefiniowane', () => {
+  const seoTs = fs.readFileSync(path.join(rootDir, 'src', 'lib', 'seo.ts'), 'utf8');
+  for (const slug of [
+    'taryfa-dynamiczna-tauron',
+    'taryfa-dynamiczna-pge',
+    'taryfa-dynamiczna-enea',
+    'taryfa-dynamiczna-energa',
+    'taryfa-dynamiczna-eon',
+    'kalkulator-magazynu-energii',
+    'ladowanie-auta-elektrycznego',
+    'moje-rachunki',
+  ]) {
+    assert.ok(seoTs.includes(slug), `Brak trasy SEO: ${slug}`);
+  }
+});
+
+test('Architektura 6 widoków (App Shell) jest skonfigurowana dla desktopu i mobile', () => {
+  const seoTs = fs.readFileSync(path.join(rootDir, 'src', 'lib', 'seo.ts'), 'utf8');
+  assert.ok(seoTs.includes('export type DashboardTab'));
+  assert.ok(seoTs.includes("defaultTab: 'today'"));
+  assert.ok(seoTs.includes("defaultTab: 'bess_pv'"));
+  assert.ok(seoTs.includes("defaultTab: 'ev'"));
+  assert.ok(seoTs.includes("defaultTab: 'bills'"));
+
+  const css = fs.readFileSync(
+    path.join(rootDir, 'src', 'app', 'globals.css'),
+    'utf8',
+  );
+  assert.ok(css.includes('.mobile-tabbar'));
+
+  const dashboardTsx = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'EnergyDashboard.tsx'),
+    'utf8',
+  );
+  assert.ok(dashboardTsx.includes('aria-current='));
+  assert.ok(dashboardTsx.includes('mobile-tabbar'));
+});

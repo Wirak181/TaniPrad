@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+next-env.d.ts
+
+# Environment variables
+.env
+.env*.local
+
+# OS and logs
+.DS_Store
+*.log
+npm-debug.log*
+
+# Deployment and tests
+.vercel
+coverage/

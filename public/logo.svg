@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="TaniPrąd.pl Logo">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B2545" />
+      <stop offset="100%" stop-color="#133C6E" />
+    </linearGradient>
+    <linearGradient id="boltTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0057B8" />
+    </linearGradient>
+  </defs>
+  <!-- Clean Swiss-bank rounded square base -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bgGrad)" />
+  <!-- Subtle geometric inner frame -->
+  <rect x="4.5" y="4.5" width="55" height="55" rx="12" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
+  <!-- Precision interlocking energy mark (top ribbon) -->
+  <path d="M36 12 L19 34 H31 L36 12 Z" fill="url(#boltTop)" />
+  <!-- Lower interlocking ribbon (crisp white) -->
+  <path d="M28 52 L45 30 H33 L28 52 Z" fill="#FFFFFF" />
+  <!-- Subtle emerald dot accent (cheap green energy) -->
+  <circle cx="46" cy="17" r="4" fill="#22C55E" />
+</svg>

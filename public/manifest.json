@@ -1,0 +1,16 @@
+{
+  "name": "TaniPrąd.pl — Ceny prądu PSE na żywo",
+  "short_name": "TaniPrąd",
+  "description": "Godzinowe ceny energii w Polsce (PSE RCE), kalkulator taryfy dynamicznej, magazynu energii i ładowania EV.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f8fb",
+  "theme_color": "#0c1f3f",
+  "icons": [
+    {
+      "src": "/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

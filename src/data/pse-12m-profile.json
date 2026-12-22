@@ -1,0 +1,115 @@
+{
+  "generatedAt": "2026-12-22T23:30:43.499Z",
+  "source": "Polskie Sieci Elektroenergetyczne (api.raporty.pse.pl/api/rce-pln)",
+  "totalSampleDays": 36,
+  "months": [
+    {
+      "month": 1,
+      "label": "Sty",
+      "avgBrutto": 0.7773,
+      "cheapBrutto": 0.5421,
+      "peakBrutto": 1.1566,
+      "solarNetto": 0.711,
+      "sampleDays": 3
+    },
+    {
+      "month": 2,
+      "label": "Lut",
+      "avgBrutto": 0.6145,
+      "cheapBrutto": 0.5041,
+      "peakBrutto": 0.8255,
+      "solarNetto": 0.4772,
+      "sampleDays": 3
+    },
+    {
+      "month": 3,
+      "label": "Mar",
+      "avgBrutto": 0.5224,
+      "cheapBrutto": 0.0744,
+      "peakBrutto": 1.0293,
+      "solarNetto": 0.1619,
+      "sampleDays": 3
+    },
+    {
+      "month": 4,
+      "label": "Kwi",
+      "avgBrutto": 0.2621,
+      "cheapBrutto": -0.3429,
+      "peakBrutto": 0.6529,
+      "solarNetto": 0.1217,
+      "sampleDays": 3
+    },
+    {
+      "month": 5,
+      "label": "Maj",
+      "avgBrutto": 0.6017,
+      "cheapBrutto": 0.3333,
+      "peakBrutto": 0.8821,
+      "solarNetto": 0.2879,
+      "sampleDays": 3
+    },
+    {
+      "month": 6,
+      "label": "Cze",
+      "avgBrutto": 0.5806,
+      "cheapBrutto": 0.2521,
+      "peakBrutto": 1.043,
+      "solarNetto": 0.2448,
+      "sampleDays": 3
+    },
+    {
+      "month": 7,
+      "label": "Lip",
+      "avgBrutto": 0.5444,
+      "cheapBrutto": 0.1428,
+      "peakBrutto": 0.8758,
+      "solarNetto": 0.1408,
+      "sampleDays": 3
+    },
+    {
+      "month": 8,
+      "label": "Sie",
+      "avgBrutto": 0.7084,
+      "cheapBrutto": 0.1288,
+      "peakBrutto": 1.3781,
+      "solarNetto": 0.1656,
+      "sampleDays": 3
+    },
+    {
+      "month": 9,
+      "label": "Wrz",
+      "avgBrutto": 0.7972,
+      "cheapBrutto": 0.3951,
+      "peakBrutto": 1.3542,
+      "solarNetto": 0.3638,
+      "sampleDays": 3
+    },
+    {
+      "month": 10,
+      "label": "Paź",
+      "avgBrutto": 0.7628,
+      "cheapBrutto": 0.328,
+      "peakBrutto": 1.2377,
+      "solarNetto": 0.3778,
+      "sampleDays": 3
+    },
+    {
+      "month": 11,
+      "label": "Lis",
+      "avgBrutto": 1.3067,
+      "cheapBrutto": 0.6095,
+      "peakBrutto": 2.0643,
+      "solarNetto": 0.9823,
+      "sampleDays": 3
+    },
+    {
+      "month": 12,
+      "label": "Gru",
+      "avgBrutto": 1.1544,
+      "cheapBrutto": 0.8444,
+      "peakBrutto": 1.5062,
+      "solarNetto": 1.0798,
+      "sampleDays": 3
+    }
+  ]
+}
