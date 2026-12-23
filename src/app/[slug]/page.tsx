@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import EnergyDashboard from '@/components/EnergyDashboard';
 import { getLivePseBundle } from '@/lib/pse';
-import { FAQ_ITEMS, SEO_ROUTES } from '@/lib/seo';
+import { buildPageJsonLd, buildPageMetadata, SEO_ROUTES } from '@/lib/seo';
 
 export const revalidate = 900;
 
@@ -20,10 +20,7 @@ export async function generateMetadata({
   if (!page) {
     return { title: 'Nie znaleziono strony — TaniPrąd.pl' };
   }
-  return {
-    title: page.title,
-    description: page.description,
-  };
+  return buildPageMetadata(page);
 }
 
 export default async function SeoSubPage({
@@ -39,21 +36,13 @@ export default async function SeoSubPage({
 
   const bundle = await getLivePseBundle();
 
-  const jsonLd = {
-    '@context': 'https://schema.org',
-    '@type': 'FAQPage',
-    mainEntity: FAQ_ITEMS.map((item) => ({
-      '@type': 'Question',
-      name: item.q,
-      acceptedAnswer: { '@type': 'Answer', text: item.a },
-    })),
-  };
-
   return (
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(buildPageJsonLd(page)),
+        }}
       />
       <EnergyDashboard page={page} bundle={bundle} />
     </>

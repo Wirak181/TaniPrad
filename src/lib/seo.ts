@@ -1,4 +1,111 @@
+import type { Metadata } from 'next';
 import type { OperatorId } from './energy';
+
+/**
+ * Adres produkcyjny serwisu. Domyślna domena wynika z dotychczasowych
+ * fallbacków w sitemap.ts i robots.ts oraz nazwy serwisu w README/AGENTS;
+ * zmienna SITE_URL pozwala nadpisać ją np. na środowisku testowym.
+ * Jedno źródło prawdy dla canonical, Open Graph, sitemap i robots.
+ */
+export const SITE_URL = (process.env.SITE_URL || 'https://taniprad.pl').replace(
+  /\/+$/,
+  '',
+);
+
+/** Kanoniczny adres strony (strona główna bez końcowego ukośnika, jak w sitemap). */
+export function pageUrl(slug: string): string {
+  return slug ? `${SITE_URL}/${slug}` : SITE_URL;
+}
+
+/** Metadane strony: tytuł, opis, canonical, Open Graph i karta Twittera. */
+export function buildPageMetadata(page: SeoPageConfig): Metadata {
+  const url = pageUrl(page.slug);
+  return {
+    title: page.title,
+    description: page.description,
+    alternates: { canonical: url },
+    openGraph: {
+      title: page.title,
+      description: page.description,
+      url,
+      siteName: 'TaniPrąd.pl',
+      locale: 'pl_PL',
+      type: 'website',
+    },
+    twitter: {
+      card: 'summary',
+      title: page.title,
+      description: page.description,
+    },
+  };
+}
+
+/**
+ * Dane strukturalne strony. FAQ celowo nie jest tu opisywane jako FAQPage:
+ * sekcja „Najczęstsze pytania” pokazuje się dopiero po przełączeniu zakładki
+ * dashboardu na „Planer domu” albo „Operatorzy i Mapa”, więc nie jest treścią
+ * widoczną przy wejściu na stronę główną ani żadną podstronę SEO.
+ */
+export function buildPageJsonLd(page: SeoPageConfig): Record<string, unknown> {
+  const url = pageUrl(page.slug);
+  const website = {
+    '@type': 'WebSite',
+    '@id': `${SITE_URL}#website`,
+    url: SITE_URL,
+    name: 'TaniPrąd.pl',
+    inLanguage: 'pl-PL',
+  };
+  const webPage = {
+    '@type': 'WebPage',
+    '@id': `${url}#webpage`,
+    url,
+    name: page.title,
+    description: page.description,
+    inLanguage: 'pl-PL',
+    isPartOf: { '@id': `${SITE_URL}#website` },
+  };
+
+  if (!page.slug) {
+    return {
+      '@context': 'https://schema.org',
+      '@graph': [
+        website,
+        webPage,
+        {
+          '@type': 'WebApplication',
+          '@id': `${SITE_URL}#application`,
+          url: SITE_URL,
+          name: 'TaniPrąd.pl',
+          applicationCategory: 'UtilitiesApplication',
+          operatingSystem: 'Web',
+          inLanguage: 'pl-PL',
+          description: page.description,
+          offers: { '@type': 'Offer', price: '0', priceCurrency: 'PLN' },
+        },
+      ],
+    };
+  }
+
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      website,
+      webPage,
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: 'Strona główna',
+            item: SITE_URL,
+          },
+          { '@type': 'ListItem', position: 2, name: page.h1, item: url },
+        ],
+      },
+    ],
+  };
+}
 
 export type DashboardTab = 'today' | 'planner' | 'bess_pv' | 'ev' | 'bills' | 'map';
 

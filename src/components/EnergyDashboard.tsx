@@ -10,11 +10,14 @@ import {
   detectOperatorByZip,
   estimateBillCheck,
   evaluateBessArbitrageToday,
+  findBestNightWindow,
   findBestWindow,
   findBestWindowInRange,
+  getPriceStatusTier,
   getSolarWindowStats,
   type BillProfile,
   type BillTariffType,
+  type NightPriceWindow,
   type OperatorId,
   type PriceWindow,
   type UserBillEntry,
@@ -45,6 +48,107 @@ type PlannerMode = 'day' | 'night';
 
 const BILLS_STORAGE_KEY = 'taniprad_user_bills_v1';
 const VALID_BILL_TARIFFS: readonly BillTariffType[] = ['G11', 'G12', 'G12w', 'dynamic'];
+const BILL_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MAX_BILLS_IMPORT_BYTES = 1024 * 1024; // limit pliku kopii JSON: 1 MB
+const MAX_BILL_KWH = 1_000_000;
+const MAX_BILL_AMOUNT_PLN = 10_000_000;
+
+function isValidBillFields(rec: Partial<UserBillEntry>): boolean {
+  return (
+    typeof rec.period === 'string' &&
+    BILL_PERIOD_RE.test(rec.period) &&
+    typeof rec.kwh === 'number' &&
+    Number.isFinite(rec.kwh) &&
+    rec.kwh > 0 &&
+    rec.kwh <= MAX_BILL_KWH &&
+    typeof rec.amountPln === 'number' &&
+    Number.isFinite(rec.amountPln) &&
+    rec.amountPln > 0 &&
+    rec.amountPln <= MAX_BILL_AMOUNT_PLN &&
+    rec.tariff !== undefined &&
+    VALID_BILL_TARIFFS.includes(rec.tariff)
+  );
+}
+
+interface SanitizedBills {
+  bills: UserBillEntry[];
+  skipped: number;
+  duplicatePeriods: number;
+}
+
+/**
+ * Walidacja wpisów rachunków z nieufnego źródła (localStorage / import JSON):
+ * odrzuca uszkodzone wpisy (zły format okresu, złe typy, NaN, wartości <= 0),
+ * przy kolizji id nadaje nowe id. Gdy dedupePeriods, duplikat okresu zastępuje
+ * wcześniejszy wpis (ostatni wygrywa).
+ */
+function sanitizeBillEntries(
+  rawList: unknown[],
+  dedupePeriods: boolean,
+): SanitizedBills {
+  const usedIds = new Set<string>();
+  const byPeriod = new Map<string, UserBillEntry>();
+  const bills: UserBillEntry[] = [];
+  let skipped = 0;
+  let duplicatePeriods = 0;
+  let idCounter = 0;
+  const freshId = (): string => {
+    let id = '';
+    do {
+      idCounter += 1;
+      id = `imp-${Date.now()}-${idCounter}-${Math.random().toString(36).slice(2, 7)}`;
+    } while (usedIds.has(id));
+    return id;
+  };
+
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object') {
+      skipped += 1;
+      continue;
+    }
+    const rec = raw as Partial<UserBillEntry>;
+    if (!isValidBillFields(rec)) {
+      skipped += 1;
+      continue;
+    }
+    const kwh = Number((rec.kwh as number).toFixed(1));
+    const amountPln = Number((rec.amountPln as number).toFixed(2));
+    if (kwh <= 0 || amountPln <= 0) {
+      skipped += 1;
+      continue;
+    }
+    let id =
+      typeof rec.id === 'string' && rec.id.trim().length > 0 ? rec.id : freshId();
+    if (usedIds.has(id)) id = freshId();
+    usedIds.add(id);
+    const entry: UserBillEntry = {
+      id,
+      period: rec.period as string,
+      kwh,
+      amountPln,
+      tariff: rec.tariff as BillTariffType,
+    };
+    if (dedupePeriods) {
+      if (byPeriod.has(entry.period)) duplicatePeriods += 1;
+      byPeriod.set(entry.period, entry);
+    } else {
+      bills.push(entry);
+    }
+  }
+
+  return {
+    bills: dedupePeriods ? [...byPeriod.values()] : bills,
+    skipped,
+    duplicatePeriods,
+  };
+}
+
+/** Do analizy i prognozy rocznej: jeden wpis na okres, ostatni wygrywa. */
+function dedupeBillsByPeriod(bills: UserBillEntry[]): UserBillEntry[] {
+  const byPeriod = new Map<string, UserBillEntry>();
+  for (const bill of bills) byPeriod.set(bill.period, bill);
+  return [...byPeriod.values()];
+}
 
 const SAMPLE_BILLS: UserBillEntry[] = [
   { id: 'sample-2026-09', period: '2026-09', kwh: 265, amountPln: 289.5, tariff: 'G11' },
@@ -79,6 +183,22 @@ function delayHoursFromBedtime(targetStartHour: number, bedtimeHour = 22): numbe
   return (targetStartHour - bedtimeHour + 24) % 24;
 }
 
+/**
+ * Etykieta okna nocnego z jawnym dniem, aby było widać przejście przez
+ * północ: „dziś 23:00 – jutro 02:00”, „jutro 00:00–03:00”,
+ * po północy „dziś 03:00–06:00”.
+ */
+function fmtNightWindow(w: NightPriceWindow | null): string {
+  if (!w) return '—';
+  const hh = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
+  const startDay = w.startDayOffset === 1 ? 'jutro' : 'dziś';
+  if (w.crossesMidnight) {
+    const endDay = w.endDayOffset === 1 ? 'jutro' : 'dziś';
+    return `${startDay} ${hh(w.start)} – ${endDay} ${hh(w.end)}`;
+  }
+  return `${startDay} ${hh(w.start)}–${hh(w.end)}`;
+}
+
 function renderTabIcon(id: DashboardTab) {
   switch (id) {
     case 'today':
@@ -109,7 +229,7 @@ export default function EnergyDashboard({ page, bundle }: Props) {
   const [operatorId, setOperatorId] = useState<OperatorId>(page.defaultOperator);
   const [zipInput, setZipInput] = useState('');
   const [regionNote, setRegionNote] = useState(
-    'Kliknij region na mapie lub wpisz kod pocztowy, aby dopasować stawki.',
+    'Kliknij region na mapie lub wpisz pełny kod pocztowy (XX-XXX), aby dopasować stawki.',
   );
 
   // Szybki test rachunku na samej górze (Haczyk 0–5 sek.)
@@ -144,21 +264,9 @@ export default function EnergyDashboard({ page, bundle }: Props) {
       if (raw) {
         const parsed: unknown = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          const sanitized = parsed.filter(
-            (item): item is UserBillEntry =>
-              Boolean(item) &&
-              typeof item === 'object' &&
-              typeof (item as UserBillEntry).id === 'string' &&
-              typeof (item as UserBillEntry).period === 'string' &&
-              typeof (item as UserBillEntry).kwh === 'number' &&
-              Number.isFinite((item as UserBillEntry).kwh) &&
-              (item as UserBillEntry).kwh > 0 &&
-              typeof (item as UserBillEntry).amountPln === 'number' &&
-              Number.isFinite((item as UserBillEntry).amountPln) &&
-              (item as UserBillEntry).amountPln > 0 &&
-              VALID_BILL_TARIFFS.includes((item as UserBillEntry).tariff),
-          );
-          setBills(sanitized);
+          // Odrzucamy uszkodzone wpisy (m.in. zły format okresu YYYY-MM);
+          // duplikaty okresów zostają na liście, a analiza liczy ostatni wpis.
+          setBills(sanitizeBillEntries(parsed, false).bills);
         }
       }
     } catch {
@@ -210,25 +318,21 @@ export default function EnergyDashboard({ page, bundle }: Props) {
         : 'RCE netto (sprzedaż PV)';
 
   const todaySummary = bundle.today.summary;
+  // Bez fallbacku na pierwszą godzinę dnia: brak bieżącej godziny to brak danych,
+  // a nie cena z 00:00 podpisana jako „Teraz”.
   const currentItem =
-    bundle.today.hourly.find((h) => h.hour === bundle.currentHour) ||
-    bundle.today.hourly[0];
+    bundle.today.hourly.find((h) => h.hour === bundle.currentHour) ?? null;
 
-  const currentPrice = currentItem ? displayPrice(currentItem) : 0;
+  const currentPrice = currentItem ? displayPrice(currentItem) : null;
   const todayAvg = todaySummary
     ? priceMode === 'full'
       ? todaySummary.avg_brutto_kwh + distAndMargin
       : priceMode === 'rce_brutto'
         ? todaySummary.avg_brutto_kwh
         : todaySummary.avg_netto_kwh
-    : 0;
+    : null;
 
-  const statusTier =
-    currentPrice <= todayAvg * 0.9
-      ? 'cheap'
-      : currentPrice >= todayAvg * 1.1
-        ? 'high'
-        : 'mid';
+  const statusTier = getPriceStatusTier(currentPrice, todayAvg);
 
   const weekDiffPct =
     todaySummary && bundle.rollingAvgBrutto > 0
@@ -265,31 +369,68 @@ export default function EnergyDashboard({ page, bundle }: Props) {
     ],
   );
 
+  // Planer dzienny: tylko okna startujące od bieżącej godziny (bez przeszłości).
   const dayBest2h = useMemo(
-    () => findBestWindowInRange(bundle.today.hourly, 2, 7, 22),
-    [bundle.today.hourly],
+    () =>
+      findBestWindowInRange(bundle.today.hourly, 2, 7, 22, {
+        minStartHour: bundle.currentHour,
+      }),
+    [bundle.today.hourly, bundle.currentHour],
   );
   const dayBest3h = useMemo(
-    () => findBestWindowInRange(bundle.today.hourly, 3, 7, 22),
-    [bundle.today.hourly],
+    () =>
+      findBestWindowInRange(bundle.today.hourly, 3, 7, 22, {
+        minStartHour: bundle.currentHour,
+      }),
+    [bundle.today.hourly, bundle.currentHour],
   );
   const dayBest4h = useMemo(
-    () => findBestWindowInRange(bundle.today.hourly, 4, 7, 22),
-    [bundle.today.hourly],
+    () =>
+      findBestWindowInRange(bundle.today.hourly, 4, 7, 22, {
+        minStartHour: bundle.currentHour,
+      }),
+    [bundle.today.hourly, bundle.currentHour],
   );
 
+  // Planer nocny (22–7) na połączonej osi dwóch dni: przed północą okno
+  // budujemy z dziś 22–23 i jutro 00–06 (nigdy z minionej nocy), po
+  // północy z reszty dzisiejszej nocy. Bez cen na jutro zakres ogranicza
+  // się do dziś 22:00–24:00, a UI pokazuje o tym komunikat.
   const nightBest2h = useMemo(
-    () => findBestWindowInRange(bundle.today.hourly, 2, 22, 7),
-    [bundle.today.hourly],
+    () =>
+      findBestNightWindow(
+        bundle.today.hourly,
+        bundle.tomorrow.hourly,
+        2,
+        bundle.currentHour,
+      ),
+    [bundle.today.hourly, bundle.tomorrow.hourly, bundle.currentHour],
   );
   const nightBest3h = useMemo(
-    () => findBestWindowInRange(bundle.today.hourly, 3, 22, 7),
-    [bundle.today.hourly],
+    () =>
+      findBestNightWindow(
+        bundle.today.hourly,
+        bundle.tomorrow.hourly,
+        3,
+        bundle.currentHour,
+      ),
+    [bundle.today.hourly, bundle.tomorrow.hourly, bundle.currentHour],
   );
   const nightBest4h = useMemo(
-    () => findBestWindowInRange(bundle.today.hourly, 4, 22, 7),
-    [bundle.today.hourly],
+    () =>
+      findBestNightWindow(
+        bundle.today.hourly,
+        bundle.tomorrow.hourly,
+        4,
+        bundle.currentHour,
+      ),
+    [bundle.today.hourly, bundle.tomorrow.hourly, bundle.currentHour],
   );
+  // Brak nocnych godzin jutra (przed publikacją cen po 14:30 albo awaria):
+  // planer nocny obejmuje wtedy tylko dziś 22:00–24:00.
+  const nightTomorrowMissing =
+    bundle.currentHour >= 7 &&
+    !bundle.tomorrow.hourly.some((h) => h.hour < 7);
 
   const worst3 = todaySummary?.worst_3h_window ?? null;
   const worst3Price = displayWindowPrice(worst3);
@@ -310,8 +451,13 @@ export default function EnergyDashboard({ page, bundle }: Props) {
     [evChargerKw, evNeedKwh, operatorId],
   );
   const evWindow = useMemo(
-    () => findBestWindow(dayObj.hourly, evSessionBase.hoursNeeded),
-    [dayObj.hourly, evSessionBase.hoursNeeded],
+    () =>
+      findBestWindow(
+        dayObj.hourly,
+        evSessionBase.hoursNeeded,
+        activeDay === 'today' ? { minStartHour: bundle.currentHour } : undefined,
+      ),
+    [dayObj.hourly, evSessionBase.hoursNeeded, activeDay, bundle.currentHour],
   );
   const evSession = useMemo(
     () =>
@@ -364,9 +510,24 @@ export default function EnergyDashboard({ page, bundle }: Props) {
     [bills],
   );
 
+  // Prognoza roczna liczona na unikalnych okresach (ostatni wpis wygrywa),
+  // a nie na liczbie wpisów — duplikat okresu nie zawyża liczby miesięcy.
+  const uniquePeriodBills = useMemo(() => dedupeBillsByPeriod(bills), [bills]);
+  const duplicateBillPeriods = bills.length - uniquePeriodBills.length;
+  const hasBillPeriodGaps = useMemo(() => {
+    if (uniquePeriodBills.length < 2) return false;
+    const monthIdx = uniquePeriodBills
+      .map((b) => {
+        const [year, month] = b.period.split('-').map(Number);
+        return year * 12 + (month - 1);
+      })
+      .sort((a, b) => a - b);
+    return monthIdx[monthIdx.length - 1] - monthIdx[0] + 1 !== monthIdx.length;
+  }, [uniquePeriodBills]);
+
   const billsAnalysis = useMemo(
-    () => analyzeUserBills(bills, operatorId),
-    [bills, operatorId],
+    () => analyzeUserBills(uniquePeriodBills, operatorId),
+    [uniquePeriodBills, operatorId],
   );
 
   function handleAddBill(e: React.FormEvent<HTMLFormElement>) {
@@ -375,12 +536,19 @@ export default function EnergyDashboard({ page, bundle }: Props) {
     const kwh = Number(billKwhInput.replace(',', '.'));
     const amountPln = Number(billAmountInput.replace(',', '.'));
 
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+    if (!BILL_PERIOD_RE.test(period)) {
       setBillsNotice('Podaj okres w formacie RRRR-MM (np. 2026-12).');
       return;
     }
-    if (!Number.isFinite(kwh) || kwh <= 0 || !Number.isFinite(amountPln) || amountPln <= 0) {
-      setBillsNotice('Zużycie (kWh) i kwota (zł) muszą być większe od zera.');
+    if (
+      !Number.isFinite(kwh) ||
+      kwh <= 0 ||
+      kwh > MAX_BILL_KWH ||
+      !Number.isFinite(amountPln) ||
+      amountPln <= 0 ||
+      amountPln > MAX_BILL_AMOUNT_PLN
+    ) {
+      setBillsNotice('Zużycie (kWh) i kwota (zł) muszą być dodatnie i w realnym zakresie.');
       return;
     }
 
@@ -391,8 +559,13 @@ export default function EnergyDashboard({ page, bundle }: Props) {
       amountPln: Number(amountPln.toFixed(2)),
       tariff: billTariff,
     };
+    const periodAlreadyExists = bills.some((item) => item.period === period);
     setBills((prev) => [...prev, entry]);
-    setBillsNotice(`Zapisano rachunek za okres ${period} wyłącznie w pamięci tej przeglądarki.`);
+    setBillsNotice(
+      periodAlreadyExists
+        ? `Zapisano rachunek za okres ${period}. Uwaga: masz już wpis z tego okresu — do analizy i prognozy liczony jest ostatni wpis.`
+        : `Zapisano rachunek za okres ${period} wyłącznie w pamięci tej przeglądarki.`,
+    );
   }
 
   function handleDeleteBill(id: string) {
@@ -426,46 +599,49 @@ export default function EnergyDashboard({ page, bundle }: Props) {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      if (file.size > MAX_BILLS_IMPORT_BYTES) {
+        setBillsNotice(
+          'Plik kopii jest za duży (limit 1 MB). Wybierz plik wyeksportowany z tej strony.',
+        );
+        return;
+      }
       const text = await file.text();
       const parsed: unknown = JSON.parse(text);
       if (!Array.isArray(parsed)) {
         setBillsNotice('Nieprawidłowy plik kopii (oczekiwano listy rachunków JSON).');
         return;
       }
-      const imported: UserBillEntry[] = [];
-      for (const raw of parsed) {
-        if (!raw || typeof raw !== 'object') continue;
-        const rec = raw as Partial<UserBillEntry>;
-        if (
-          typeof rec.period === 'string' &&
-          /^\d{4}-(0[1-9]|1[0-2])$/.test(rec.period) &&
-          typeof rec.kwh === 'number' &&
-          Number.isFinite(rec.kwh) &&
-          rec.kwh > 0 &&
-          typeof rec.amountPln === 'number' &&
-          Number.isFinite(rec.amountPln) &&
-          rec.amountPln > 0 &&
-          rec.tariff &&
-          VALID_BILL_TARIFFS.includes(rec.tariff)
-        ) {
-          imported.push({
-            id:
-              typeof rec.id === 'string' && rec.id.length > 0
-                ? rec.id
-                : `imp-${Date.now()}-${imported.length}`,
-            period: rec.period,
-            kwh: Number(rec.kwh.toFixed(1)),
-            amountPln: Number(rec.amountPln.toFixed(2)),
-            tariff: rec.tariff,
-          });
-        }
-      }
+      // Walidacja typów i zakresów, deduplikacja id (nowe przy kolizji)
+      // i okresów (ostatni wpis z okresu wygrywa).
+      const {
+        bills: imported,
+        skipped,
+        duplicatePeriods,
+      } = sanitizeBillEntries(parsed, true);
       if (imported.length === 0) {
         setBillsNotice('Plik nie zawiera poprawnych wpisów rachunków.');
         return;
       }
+      if (
+        bills.length > 0 &&
+        !window.confirm(
+          `Wczytanie kopii zastąpi obecne rachunki (${bills.length}) danymi z pliku (${imported.length}). Kontynuować?`,
+        )
+      ) {
+        setBillsNotice('Anulowano wczytywanie kopii — obecne rachunki bez zmian.');
+        return;
+      }
       setBills(imported);
-      setBillsNotice(`Wczytano ${imported.length} rachunków z kopii zapasowej JSON.`);
+      const notes = [`Wczytano ${imported.length} rachunków z kopii zapasowej JSON.`];
+      if (duplicatePeriods > 0) {
+        notes.push(
+          `Duplikaty okresów: ${duplicatePeriods} — zostawiono ostatni wpis z każdego okresu.`,
+        );
+      }
+      if (skipped > 0) {
+        notes.push(`Pominięto ${skipped} nieprawidłowych wpisów.`);
+      }
+      setBillsNotice(notes.join(' '));
     } catch {
       setBillsNotice('Nie udało się odczytać pliku JSON.');
     } finally {
@@ -574,6 +750,7 @@ export default function EnergyDashboard({ page, bundle }: Props) {
     const diffPerKwh = Math.max(0, worst3.avgBrutto - item.win.avgBrutto);
     return acc + Math.round(item.kwh * item.cyclesPerYear * diffPerKwh);
   }, 0);
+  const hasAnyPlannerWindow = appliances.some((item) => item.win !== null);
 
   const hasQuarters = Boolean(dayObj.quarters && dayObj.quarters.length > 0);
   const effectiveResolution: '1h' | '15m' =
@@ -647,6 +824,9 @@ export default function EnergyDashboard({ page, bundle }: Props) {
         <div>
           <h2>
             Wykres cen godzinowych — {dayObj.date} ({priceModeLabel})
+            {dayObj.stale && (
+              <span className="trend-chip">dane archiwalne / ostatnie znane</span>
+            )}
           </h2>
           <p>
             Najedź lub kliknij dowolny słupek, aby sprawdzić dokładną stawkę. Ceny na jutro pojawiają się po 14:30.
@@ -717,6 +897,13 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                   : `${inspectedDiffPct}%`}{' '}
                 względem średniej dnia
               </span>
+              {effectiveResolution === '1h' &&
+                inspectedItem?.complete === false && (
+                  <span>
+                    godzina niepełna ({inspectedItem.quartersCount ?? 'mniej niż 4'} z
+                    4 kwadransów PSE) — cena orientacyjna
+                  </span>
+                )}
             </div>
           )}
 
@@ -862,7 +1049,9 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                           height={barH}
                           rx="4"
                           fill={color}
-                          opacity={isSelected ? 1 : 0.82}
+                          opacity={
+                            isSelected ? 1 : item.complete === false ? 0.45 : 0.82
+                          }
                           stroke={isNow ? '#0c1f3f' : isSelected ? '#0052cc' : 'none'}
                           strokeWidth={isNow || isSelected ? 2 : 0}
                         />
@@ -900,6 +1089,13 @@ export default function EnergyDashboard({ page, bundle }: Props) {
               <span className="dot" style={{ background: '#0c1f3f' }} />
               Obecna godzina i linia średniej
             </span>
+            {chartItems.some((item) => item.complete === false) && (
+              <span>
+                <span className="dot" style={{ background: '#94a3b8' }} />
+                Jaśniejszy słupek: godzina niepełna (mniej niż 4 kwadranse PSE),
+                cena orientacyjna
+              </span>
+            )}
           </div>
         </>
       ) : (
@@ -1001,10 +1197,14 @@ export default function EnergyDashboard({ page, bundle }: Props) {
               type="text"
               maxLength={6}
               aria-label="Kod pocztowy do wyboru operatora"
+              title="Operator rozpozna się po wpisaniu pełnego kodu pocztowego (XX-XXX)"
               placeholder="Kod np. 30-001"
               value={zipInput}
               onChange={(e) => handleZipChange(e.target.value)}
             />
+            <span style={{ fontSize: 12.5, color: 'var(--muted)', fontWeight: 600 }}>
+              pełny kod XX-XXX
+            </span>
             <button
               type="button"
               className="text-action-btn"
@@ -1137,14 +1337,29 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                           ? 'pill-cheap'
                           : statusTier === 'high'
                             ? 'pill-high'
-                            : 'pill-mid'
+                            : statusTier === 'mid'
+                              ? 'pill-mid'
+                              : ''
                       }`}
+                      style={
+                        statusTier === 'unavailable'
+                          ? {
+                              background: 'var(--surface-subtle)',
+                              color: 'var(--navy-muted)',
+                            }
+                          : undefined
+                      }
                     >
                       <span className="status-dot" />
-                      {currentItem
+                      {statusTier !== 'unavailable' && currentItem && currentPrice !== null
                         ? `Teraz (${currentItem.label}): ${fmtPln(currentPrice)}/kWh`
                         : 'Brak danych PSE'}
                     </span>
+                    {bundle.today.stale && (
+                      <span className="trend-chip" style={{ marginLeft: 0 }}>
+                        Dane archiwalne — ostatnie znane ceny PSE
+                      </span>
+                    )}
                     {todaySummary && (
                       <span className="trend-chip tabular" style={{ marginLeft: 0 }}>
                         Dziś {weekDiffPct > 0 ? `+${weekDiffPct}%` : `${weekDiffPct}%`} vs 7 dni
@@ -1155,6 +1370,17 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                     type="button"
                     className="btn-ghost"
                     onClick={shareTodayPrices}
+                    disabled={!dayBest3h || !worst3}
+                    title={
+                      !dayBest3h || !worst3
+                        ? 'Brak dzisiejszego okna dziennego do udostępnienia — sprawdź jutro'
+                        : undefined
+                    }
+                    style={
+                      !dayBest3h || !worst3
+                        ? { opacity: 0.5, cursor: 'not-allowed' }
+                        : undefined
+                    }
                   >
                     <ShareIcon />
                     {copied ? 'Skopiowano' : 'Udostępnij'}
@@ -1168,7 +1394,10 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                     <span className="status-dot" />
                     Czerwony Radar Szczytu
                   </span>
-                  <span className="radar-sub">{operator.name} • {bundle.today.date}</span>
+                  <span className="radar-sub">
+                    {operator.name} • {bundle.today.date}
+                    {bundle.today.stale ? ' • dane archiwalne / ostatnie znane' : ''}
+                  </span>
                 </div>
 
                 <h2 className="radar-title">Jakich godzin dziś unikać?</h2>
@@ -1196,13 +1425,15 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                       {fmtWindow(dayBest3h)}
                     </div>
                     <div className="kpi-sub tabular">
-                      {dayBest3h ? `${fmtPln(dayBest3Price)}/kWh` : '—'}
+                      {dayBest3h
+                        ? `${fmtPln(dayBest3Price)}/kWh`
+                        : 'brak okna dziś — sprawdź jutro'}
                     </div>
                   </div>
                   <div>
                     <div className="metric-item-label">Średnia dnia</div>
                     <div className="metric-item-val tabular">
-                      {todaySummary ? fmtPln(todayAvg) : '—'}
+                      {todayAvg !== null ? fmtPln(todayAvg) : '—'}
                     </div>
                     <div className="kpi-sub">Z całego dnia</div>
                   </div>
@@ -1241,9 +1472,19 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                   <h2>Kiedy najlepiej włączyć sprzęty domowe?</h2>
                   <p>
                     {plannerMode === 'day'
-                      ? 'Pokazujemy wyłącznie najtańsze godziny w ciągu dnia (07:00–22:00), kiedy normalnie jesteś w domu.'
-                      : 'Tryb nocny (22:00–07:00): przed snem ustaw opóźniony start w urządzeniu — nie musisz wstawać w nocy.'}
+                      ? 'Pokazujemy najtańsze godziny w ciągu dnia (07:00–22:00) od bieżącej godziny, kiedy normalnie jesteś w domu.'
+                      : bundle.currentHour < 7
+                        ? 'Tryb nocny: pokazujemy resztę dzisiejszej nocy od bieżącej godziny do 07:00.'
+                        : 'Tryb nocny (dziś 22:00 – jutro 07:00): przed snem ustaw opóźniony start w urządzeniu — nie musisz wstawać w nocy.'}
                   </p>
+                  {bundle.today.stale && (
+                    <span
+                      className="trend-chip"
+                      style={{ marginLeft: 0, marginTop: 8 }}
+                    >
+                      Dane archiwalne — ostatnie znane ceny PSE
+                    </span>
+                  )}
                 </div>
                 <div className="seg-group" role="group" aria-label="Tryb planera">
                   <button
@@ -1263,17 +1504,74 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                 </div>
               </div>
 
+              {appliances.length === 0 && (
+                <div className="alert-box alert-warn">
+                  Brak danych PSE na dziś — planer pokaże okna po publikacji cen.
+                </div>
+              )}
+
+              {plannerMode === 'night' && nightTomorrowMissing && (
+                <div className="alert-box alert-warn">
+                  Ceny na jutro nie zostały jeszcze opublikowane przez PSE
+                  (pojawiają się po 14:30) — planer nocny obejmuje na razie
+                  tylko dziś 22:00–24:00, więc dłuższe okna pojawią się po
+                  publikacji.
+                </div>
+              )}
+
               <div className="appliance-grid-4">
                 {appliances.map((item) => {
-                  if (!item.win || !worst3) return null;
+                  if (!item.win) {
+                    return (
+                      <div key={item.name} className="planner-card">
+                        <div className="quick-row-left" style={{ marginBottom: 10 }}>
+                          <span className="icon-badge">{item.icon}</span>
+                          <div className="quick-name">{item.name}</div>
+                        </div>
+                        <div className="window-chip tabular">Brak okna dziś</div>
+                        <div className="quick-meta">
+                          {plannerMode === 'day'
+                            ? 'Nie ma już wolnego okna w ciągu dnia — sprawdź jutro.'
+                            : nightTomorrowMissing
+                              ? 'Ceny na jutro nie zostały jeszcze opublikowane — na razie dostępne jest tylko okno dziś 22:00–24:00.'
+                              : bundle.currentHour < 7
+                                ? 'Nie ma już ciągłego okna tej nocy — sprawdź kolejną noc.'
+                                : 'Brak ciągłego okna nadchodzącej nocy w danych na dziś i jutro.'}
+                        </div>
+                      </div>
+                    );
+                  }
                   const bestRate = item.win.avgBrutto + distAndMargin;
-                  const worstRate = worst3.avgBrutto + distAndMargin;
                   const costBest = item.kwh * bestRate;
-                  const annualSaved = Math.max(
-                    0,
-                    Math.round(item.kwh * item.cyclesPerYear * (worstRate - bestRate)),
-                  );
-                  const delayH = delayHoursFromBedtime(item.win.start, 22);
+                  const annualSaved = worst3
+                    ? Math.max(
+                        0,
+                        Math.round(
+                          item.kwh *
+                            item.cyclesPerYear *
+                            (worst3.avgBrutto + distAndMargin - bestRate),
+                        ),
+                      )
+                    : null;
+                  const nightWin =
+                    plannerMode === 'night'
+                      ? (item.win as NightPriceWindow)
+                      : null;
+                  // Przed 22:00 opóźnienie liczymy od 22:00 (przed snem),
+                  // w nocy — od bieżącej godziny.
+                  const nightDelayHint = nightWin
+                    ? bundle.currentHour >= 7 && bundle.currentHour < 22
+                      ? `Przed snem (22:00) ustaw opóźnienie +${delayHoursFromBedtime(nightWin.start, 22)} h`
+                      : (() => {
+                          const delayFromNow =
+                            nightWin.startDayOffset * 24 +
+                            nightWin.start -
+                            bundle.currentHour;
+                          return delayFromNow <= 0
+                            ? 'Możesz włączyć już teraz (bieżąca godzina)'
+                            : `Start za ok. ${delayFromNow} h od teraz`;
+                        })()
+                    : null;
 
                   return (
                     <div key={item.name} className="planner-card">
@@ -1282,18 +1580,28 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                         <div className="quick-name">{item.name}</div>
                       </div>
                       <div className="window-chip tabular">
-                        Najlepiej: {fmtWindow(item.win)}
+                        Najlepiej:{' '}
+                        {nightWin ? fmtNightWindow(nightWin) : fmtWindow(item.win)}
                       </div>
-                      {plannerMode === 'night' && (
-                        <div className="delay-hint tabular">
-                          Przed snem (22:00) ustaw opóźnienie +{delayH} h
-                        </div>
+                      {nightDelayHint && (
+                        <div className="delay-hint tabular">{nightDelayHint}</div>
                       )}
                       <div className="planner-annual tabular">
-                        ok. <strong>+{annualSaved.toLocaleString('pl-PL')} zł / rok</strong>
+                        {annualSaved !== null ? (
+                          <>
+                            ok.{' '}
+                            <strong>
+                              +{annualSaved.toLocaleString('pl-PL')} zł / rok
+                            </strong>
+                          </>
+                        ) : (
+                          '—'
+                        )}
                       </div>
                       <div className="quick-meta tabular">
-                        W skali roku zamiast szczytu • cykl: {fmtPln(costBest)}
+                        {annualSaved !== null
+                          ? `W skali roku zamiast szczytu • cykl: ${fmtPln(costBest)}`
+                          : `Koszt cyklu: ${fmtPln(costBest)}`}
                       </div>
                     </div>
                   );
@@ -1301,9 +1609,19 @@ export default function EnergyDashboard({ page, bundle }: Props) {
               </div>
 
               <div className="planner-footnote tabular">
-                Łączny efekt unikania godzin szczytu dla powyższego zestawu przy {operator.name}:{' '}
-                <strong>ok. +{totalHouseholdApplianceSavings.toLocaleString('pl-PL')} zł / rok</strong>{' '}
-                (na podstawie dzisiejszej różnicy cen w PSE).
+                {hasAnyPlannerWindow ? (
+                  <>
+                    Łączny efekt unikania godzin szczytu dla powyższego zestawu przy{' '}
+                    {operator.name}:{' '}
+                    <strong>
+                      ok. +{totalHouseholdApplianceSavings.toLocaleString('pl-PL')} zł /
+                      rok
+                    </strong>{' '}
+                    (na podstawie dzisiejszej różnicy cen w PSE).
+                  </>
+                ) : (
+                  'Brak okna dziś dla wybranego trybu — sprawdź jutro po publikacji cen PSE.'
+                )}
               </div>
             </section>
 
@@ -1763,6 +2081,9 @@ export default function EnergyDashboard({ page, bundle }: Props) {
               <div className="quick-title">Wyznacz najtańsze okno ładowania EV</div>
               <div className="quick-sub">
                 Wybrany dzień: <strong>{activeDay === 'today' ? 'Dzisiaj' : 'Jutro'}</strong> ({dayObj.date}) • operator: <strong>{operator.name}</strong>.
+                {dayObj.stale && (
+                  <span className="trend-chip">dane archiwalne / ostatnie znane</span>
+                )}
               </div>
               <div className="sub-metrics" style={{ marginBottom: 14 }}>
                 <div>
@@ -1821,7 +2142,9 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                   </>
                 ) : (
                   <div style={{ fontWeight: 600 }}>
-                    Brak danych godzinowych dla wybranego dnia.
+                    {activeDay === 'today'
+                      ? 'Brak okna ładowania dziś — nie ma już ciągłego okna od bieżącej godziny. Sprawdź jutro.'
+                      : 'Brak danych godzinowych dla wybranego dnia.'}
                   </div>
                 )}
               </div>
@@ -2008,6 +2331,20 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                 {billsAnalysis.insights.map((text, idx) => (
                   <li key={idx}>{text}</li>
                 ))}
+                {duplicateBillPeriods > 0 && (
+                  <li>
+                    Duplikaty okresów ({duplicateBillPeriods}): do analizy i prognozy
+                    liczony jest ostatni wpis z każdego okresu, więc prognoza opiera
+                    się na {uniquePeriodBills.length} unikalnych miesiącach.
+                  </li>
+                )}
+                {hasBillPeriodGaps && (
+                  <li>
+                    Prognoza roczna jest szacunkowa: wpisane okresy nie są ciągłe
+                    (brakuje miesięcy pomiędzy pierwszym a ostatnim), więc
+                    przeliczenie na 12 miesięcy jest orientacyjne.
+                  </li>
+                )}
               </ul>
             </section>
 
@@ -2251,6 +2588,10 @@ export default function EnergyDashboard({ page, bundle }: Props) {
                       value={zipInput}
                       onChange={(e) => handleZipChange(e.target.value)}
                     />
+                    <div style={{ color: 'var(--muted)', fontSize: 13, marginTop: 6 }}>
+                      Operator rozpozna się automatycznie po wpisaniu pełnego kodu
+                      pocztowego (XX-XXX).
+                    </div>
                     <div className="zip-status">
                       Aktywny operator: <strong>{operator.name}</strong>
                       <div style={{ color: 'var(--muted)', fontSize: 13, marginTop: 4 }}>
