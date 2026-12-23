@@ -6,29 +6,61 @@ import {
 } from './energy';
 
 const PSE_TIMEOUT_MS = 8000;
+
+// Cache ostatnich poprawnych odpowiedzi na wypadek awarii PSE. Ograniczony
+// rozmiarem (LRU): proces SSR żyje długo, a bez limitu mapa rosłaby o jeden
+// wpis dziennie bez końca. 14 wpisów pokrywa dziś/jutro i okno 7 dni.
+const STALE_CACHE_MAX_ENTRIES = 14;
 const staleCache = new Map<string, DayPrices>();
 
-export function polandDateString(offsetDays = 0): string {
-  const now = new Date();
-  now.setDate(now.getDate() + offsetDays);
+function rememberInStaleCache(dateStr: string, data: DayPrices): void {
+  // Ponowny zapis odświeża pozycję w kolejności LRU (Map trzyma kolejność
+  // wstawiania, najstarszy wpis jest pierwszy).
+  staleCache.delete(dateStr);
+  staleCache.set(dateStr, data);
+  while (staleCache.size > STALE_CACHE_MAX_ENTRIES) {
+    const oldest = staleCache.keys().next().value;
+    if (oldest === undefined) break;
+    staleCache.delete(oldest);
+  }
+}
+
+function staleFallback(dateStr: string): DayPrices | null {
+  const fallback = staleCache.get(dateStr);
+  if (!fallback) return null;
+  rememberInStaleCache(dateStr, fallback); // użycie też odświeża LRU
+  // stale: true pozwala UI jawnie oznaczyć dane jako ostatnie znane,
+  // zamiast pokazywać je jak świeże.
+  return { ...fallback, stale: true };
+}
+
+/**
+ * Data kalendarzowa w strefie Europe/Warsaw przesunięta o offsetDays.
+ * Najpierw ustalamy dzisiejszą datę warszawską, a dopiero potem dodajemy
+ * dni w UTC — przesuwanie daty w strefie serwera przed formatowaniem
+ * warszawskim dawało błędny dzień przy serwerze w UTC/DST i okolicy północy.
+ * Parametr now służy testom; wywołania produkcyjne go nie podają.
+ */
+export function polandDateString(offsetDays = 0, now: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Warsaw',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(now);
-  const y = parts.find((p) => p.type === 'year')!.value;
-  const m = parts.find((p) => p.type === 'month')!.value;
-  const d = parts.find((p) => p.type === 'day')!.value;
-  return `${y}-${m}-${d}`;
+  const y = Number(parts.find((p) => p.type === 'year')!.value);
+  const m = Number(parts.find((p) => p.type === 'month')!.value);
+  const d = Number(parts.find((p) => p.type === 'day')!.value);
+  const shifted = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  return shifted.toISOString().slice(0, 10);
 }
 
-export function polandCurrentHour(): number {
+export function polandCurrentHour(now: Date = new Date()): number {
   const h = new Intl.DateTimeFormat('pl-PL', {
     timeZone: 'Europe/Warsaw',
     hour: '2-digit',
     hour12: false,
-  }).format(new Date());
+  }).format(now);
   return Number(h) % 24;
 }
 
@@ -62,23 +94,32 @@ export async function fetchPseDay(dateStr: string): Promise<DayPrices> {
     };
 
     if (data.available) {
-      staleCache.set(dateStr, data);
+      rememberInStaleCache(dateStr, data);
+      return data;
     }
-    return data;
+    // Pusta odpowiedź (np. chwilowy brak publikacji) przy wcześniej znanych
+    // danych: pokaż ostatnie znane z flagą stale zamiast pustego dnia.
+    return (
+      staleFallback(dateStr) ?? {
+        date: dateStr,
+        available: false,
+        stale: false,
+        hourly: [],
+        summary: null,
+      }
+    );
   } catch {
-    const fallback = staleCache.get(dateStr);
-    if (fallback) {
-      return { ...fallback, stale: true };
-    }
-    return {
-      date: dateStr,
-      available: false,
-      hourly: [],
-      summary: null,
-    };
+    return (
+      staleFallback(dateStr) ?? {
+        date: dateStr,
+        available: false,
+        stale: false,
+        hourly: [],
+        summary: null,
+      }
+    );
   }
 }
-
 export interface LivePseBundle {
   currentHour: number;
   today: DayPrices;

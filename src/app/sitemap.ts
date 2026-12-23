@@ -1,20 +1,19 @@
 import type { MetadataRoute } from 'next';
-import { SEO_ROUTES } from '@/lib/seo';
+import { pageUrl, SEO_ROUTES } from '@/lib/seo';
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const baseUrl = process.env.SITE_URL || 'https://taniprad.pl';
-  const now = new Date();
-
+  // Bez lastModified: nie śledzimy daty zmiany treści poszczególnych
+  // podstron, a wpisywanie bieżącego czasu przy każdym żądaniu oznaczałoby,
+  // że każda strona zmieniła się „przed chwilą”. Fałszywy sygnał jest gorszy
+  // niż jego brak; świeżość cen sygnalizuje changeFrequency: 'daily'.
   return [
     {
-      url: baseUrl,
-      lastModified: now,
+      url: pageUrl(''),
       changeFrequency: 'daily',
       priority: 1,
     },
     ...Object.keys(SEO_ROUTES).map((slug) => ({
-      url: `${baseUrl}/${slug}`,
-      lastModified: now,
+      url: pageUrl(slug),
       changeFrequency: 'daily' as const,
       priority: 0.9,
     })),

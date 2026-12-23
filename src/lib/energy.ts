@@ -67,6 +67,17 @@ export interface HourlyPrice {
   rce_mwh: number;
   netto_kwh: number;
   brutto_kwh: number;
+  /**
+   * Liczba kwadransów PSE, z których uśredniono godzinę (opcjonalne dla
+   * wstecznej kompatybilności danych budowanych ręcznie). Pełny dzień ma 4;
+   * w dobie jesiennej zmiany czasu godz. 02:00 ma 8.
+   */
+  quartersCount?: number;
+  /**
+   * false, gdy godzina powstała z mniej niż 4 kwadransów — średnia jest wtedy
+   * orientacyjna i UI powinno to oznaczyć, zamiast pokazywać ją jak pełną.
+   */
+  complete?: boolean;
 }
 
 export interface PriceWindow {
@@ -241,10 +252,68 @@ const FIXED_POLISH_HOLIDAYS = new Set([
   '12-26', // Boże Narodzenie (2. dzień)
 ]);
 
+// Wigilia (24 grudnia) jest dniem ustawowo wolnym od pracy od 2025 r.
+const WIGILIA_HOLIDAY_FROM_YEAR = 2025;
+
+/**
+ * Niedziela Wielkanocna dla danego roku — algorytm Computus
+ * (anonimowy algorytm gregoriański). Zwraca datę w UTC (tylko dzień).
+ */
+function easterSundayUtc(year: number): Date {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31); // 3 = marzec, 4 = kwiecień
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function utcDateString(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Święta ruchome ustawowo wolne od pracy w danym roku:
+ * Poniedziałek Wielkanocny (Wielkanoc + 1 dzień) oraz
+ * Boże Ciało (Wielkanoc + 60 dni, zawsze czwartek).
+ */
+function movablePolishHolidays(year: number): Set<string> {
+  const easter = easterSundayUtc(year);
+  const easterMonday = new Date(easter.getTime() + 1 * 24 * 60 * 60 * 1000);
+  const corpusChristi = new Date(easter.getTime() + 60 * 24 * 60 * 60 * 1000);
+  return new Set([utcDateString(easterMonday), utcDateString(corpusChristi)]);
+}
+
 export function isPolishPublicHoliday(dateStr: string): boolean {
-  const match = String(dateStr || '').match(/^\d{4}-(\d{2}-\d{2})$/);
+  const match = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return false;
-  return FIXED_POLISH_HOLIDAYS.has(match[1]);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  // Odrzucamy daty nieistniejące (np. 2026-02-31), które Date.UTC po cichu
+  // przesunąłby na kolejny miesiąc.
+  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utcDate.getUTCFullYear() !== year ||
+    utcDate.getUTCMonth() !== month - 1 ||
+    utcDate.getUTCDate() !== day
+  ) {
+    return false;
+  }
+  if (FIXED_POLISH_HOLIDAYS.has(`${match[2]}-${match[3]}`)) return true;
+  if (month === 12 && day === 24 && year >= WIGILIA_HOLIDAY_FROM_YEAR) {
+    return true; // Wigilia — święto ustawowe od 2025 r.
+  }
+  return movablePolishHolidays(year).has(dateStr);
 }
 
 export function isG12wOffPeakDay(dateStr: string): boolean {
@@ -256,6 +325,40 @@ export function isG12wOffPeakDay(dateStr: string): boolean {
   );
   const day = utcDate.getUTCDay();
   return day === 0 || day === 6; // niedziela lub sobota
+}
+
+export type PriceStatusTier = 'cheap' | 'mid' | 'high' | 'unavailable';
+
+/**
+ * Status bieżącej ceny względem średniej dziennej.
+ *
+ * Brak danych (null/undefined/NaN albo średnia równa 0) daje jawny stan
+ * 'unavailable' — wcześniej UI podstawiało 0 za brak ceny i brak średniej,
+ * przez co 0 <= 0 * 0,9 pokazywało status „tani prąd” przy pustych danych.
+ * UI powinno przekazywać null zamiast 0 i dla 'unavailable' pokazać
+ * komunikat o braku danych (oraz osobno oznaczyć day.stale === true).
+ */
+export function getPriceStatusTier(
+  currentPrice: number | null | undefined,
+  todayAvg: number | null | undefined,
+): PriceStatusTier {
+  if (
+    currentPrice === null ||
+    currentPrice === undefined ||
+    todayAvg === null ||
+    todayAvg === undefined ||
+    !Number.isFinite(currentPrice) ||
+    !Number.isFinite(todayAvg) ||
+    todayAvg === 0
+  ) {
+    return 'unavailable';
+  }
+  // Próg ±10% średniej; zapis przez |avg| zachowuje kierunek porównania
+  // także przy ujemnej średniej RCE (dla avg > 0 to dokładnie 0,9/1,1 * avg).
+  const band = Math.abs(todayAvg) * 0.1;
+  if (currentPrice <= todayAvg - band) return 'cheap';
+  if (currentPrice >= todayAvg + band) return 'high';
+  return 'mid';
 }
 
 export function evChargingLossFactor(chargerKw: number): number {
@@ -334,9 +437,14 @@ export function evaluateBessArbitrageToday(
 }
 
 export function detectOperatorByZip(rawZip: string): OperatorId | null {
-  const digits = String(rawZip || '').replace(/\D/g, '');
-  if (digits.length < 2) return null;
-  const prefix = Number(digits.slice(0, 2));
+  // Wymagamy kompletnego kodu pocztowego (XX-XXX albo 5 cyfr). Sam prefiks
+  // 2-cyfrowy wpisywany w trakcie pisania nie może jeszcze przełączać
+  // operatora — np. „00” nie oznacza jeszcze Warszawy (E.ON).
+  const match = String(rawZip || '')
+    .trim()
+    .match(/^(\d{2})-?(\d{3})$/);
+  if (!match) return null;
+  const prefix = Number(match[1]);
   if (prefix >= 0 && prefix <= 4) return 'eon';
   if (prefix >= 30 && prefix <= 59) return 'tauron';
   if (prefix >= 60 && prefix <= 74) return 'enea';
@@ -344,27 +452,72 @@ export function detectOperatorByZip(rawZip: string): OperatorId | null {
   return 'pge';
 }
 
-export function findBestWindow(
+export interface FindWindowOptions {
+  /**
+   * Minimalna godzina startu okna (0–23). Dla danych z dnia bieżącego UI
+   * powinno przekazać bieżącą godzinę warszawską (bundle.currentHour),
+   * aby planer/EV nie rekomendowały godzin, które już minęły. Dla dnia
+   * jutrzejszego opcji nie podajemy. Gdy żadne okno nie spełnia warunku
+   * (np. późny wieczór), funkcje zwracają null.
+   */
+  minStartHour?: number;
+}
+
+/**
+ * Wspólna implementacja szukania okna. Okno musi składać się z kolejnych
+ * godzin (ciągłość modulo 24, więc 22, 23, 0, 1 jest poprawne, ale brakująca
+ * godzina w środku — np. wiosenna zmiana czasu — przerywa okno i nie jest
+ * „przechodzona”). Kolejność tablicy jest kolejnością okna, więc wywołujący
+ * z zakresem przez północ (findBestWindowInRange) układa godziny wcześniej.
+ */
+function findExtremeWindow(
   hourly: HourlyPrice[],
   lengthHours: number,
+  options: FindWindowOptions | undefined,
+  mode: 'best' | 'worst',
 ): PriceWindow | null {
-  if (!Array.isArray(hourly) || hourly.length < lengthHours || lengthHours <= 0) {
+  if (
+    !Array.isArray(hourly) ||
+    hourly.length < lengthHours ||
+    lengthHours <= 0 ||
+    !Number.isInteger(lengthHours)
+  ) {
     return null;
   }
-  let best: PriceWindow = {
-    start: 0,
-    end: lengthHours,
-    avgNetto: Infinity,
-    avgBrutto: Infinity,
-  };
+  // NaN/Infinity w minStartHour traktujemy jak brak opcji — porównanie
+  // z NaN byłoby zawsze fałszywe i po cichu wyłączałoby ograniczenie,
+  // a Infinity odrzucałoby wszystkie okna bez wyraźnego powodu.
+  const rawMinStartHour = options?.minStartHour;
+  const minStartHour =
+    rawMinStartHour !== undefined && Number.isFinite(rawMinStartHour)
+      ? rawMinStartHour
+      : undefined;
+  let result: PriceWindow | null = null;
   for (let i = 0; i <= hourly.length - lengthHours; i++) {
+    if (minStartHour !== undefined && hourly[i].hour < minStartHour) continue;
     let sum = 0;
+    let continuous = true;
     for (let j = 0; j < lengthHours; j++) {
+      if (j > 0 && hourly[i + j].hour !== (hourly[i + j - 1].hour + 1) % 24) {
+        continuous = false;
+        break;
+      }
+      // Okno z nieznaną ceną (NaN/Infinity) pomijamy — średnia NaN nigdy
+      // nie wygrywa porównania „best”, ale przy pustym wyniku mogłaby
+      // zostać zwrócona jako jedyne „okno” z ceną NaN.
+      if (!Number.isFinite(hourly[i + j].netto_kwh)) {
+        continuous = false;
+        break;
+      }
       sum += hourly[i + j].netto_kwh;
     }
+    if (!continuous) continue;
     const avg = sum / lengthHours;
-    if (avg < best.avgNetto) {
-      best = {
+    const better =
+      result === null ||
+      (mode === 'best' ? avg < result.avgNetto : avg > result.avgNetto);
+    if (better) {
+      result = {
         start: hourly[i].hour,
         end: (hourly[i + lengthHours - 1].hour + 1) % 24,
         avgNetto: Number(avg.toFixed(4)),
@@ -372,7 +525,15 @@ export function findBestWindow(
       };
     }
   }
-  return best;
+  return result;
+}
+
+export function findBestWindow(
+  hourly: HourlyPrice[],
+  lengthHours: number,
+  options?: FindWindowOptions,
+): PriceWindow | null {
+  return findExtremeWindow(hourly, lengthHours, options, 'best');
 }
 
 export function findBestWindowInRange(
@@ -380,6 +541,7 @@ export function findBestWindowInRange(
   lengthHours: number,
   startHour: number,
   endHourExclusive: number,
+  options?: FindWindowOptions,
 ): PriceWindow | null {
   if (!Array.isArray(hourly) || hourly.length === 0 || lengthHours <= 0) {
     return null;
@@ -400,7 +562,131 @@ export function findBestWindowInRange(
     ordered = [...late, ...early];
   }
 
-  return findBestWindow(ordered, lengthHours);
+  return findBestWindow(ordered, lengthHours, options);
+}
+
+/**
+ * Okno planera nocnego z jawnym dniem startu i końca, aby UI mogło podpisać
+ * godziny przechodzące przez północ (np. „dziś 23:00 – jutro 02:00” albo
+ * „jutro 00:00–03:00”), zamiast gołego „23:00–02:00”.
+ * startDayOffset/endDayOffset: 0 = dziś, 1 = jutro (względem dnia
+ * bieżącego; po północy cała reszta nocy ma offset 0).
+ */
+export interface NightPriceWindow extends PriceWindow {
+  startDayOffset: 0 | 1;
+  endDayOffset: 0 | 1;
+  crossesMidnight: boolean;
+}
+
+/**
+ * Najtańsze okno nadchodzącej (lub trwającej) nocy 22:00–07:00, liczone
+ * na połączonej osi godzin dwóch dni — nigdy z cen minionej nocy.
+ *
+ * - Bieżąca godzina 07–21: noc zaczyna się dziś o 22:00; godziny po
+ *   północy pochodzą z danych na jutro (dziś 22, 23, jutro 0…6).
+ * - Bieżąca godzina 22–23: jak wyżej, ale okno nie może startować
+ *   przed bieżącą godziną.
+ * - Bieżąca godzina 00–06 (po północy): reszta dzisiejszej nocy,
+ *   od bieżącej godziny do 07:00; dane jutra nie są potrzebne.
+ *
+ * Gdy ceny na jutro nie są jeszcze opublikowane (pusta lista), przed
+ * północą zakres ogranicza się do dziś 22:00–24:00, więc okna dłuższe
+ * niż 2 h zwracają null — UI powinno wtedy pokazać komunikat
+ * o oczekiwaniu na publikację cen na jutro.
+ */
+export function findBestNightWindow(
+  todayHourly: HourlyPrice[],
+  tomorrowHourly: HourlyPrice[] | null | undefined,
+  lengthHours: number,
+  currentHour: number,
+): NightPriceWindow | null {
+  if (
+    !Array.isArray(todayHourly) ||
+    !Number.isInteger(lengthHours) ||
+    lengthHours <= 0 ||
+    !Number.isInteger(currentHour) ||
+    currentHour < 0 ||
+    currentHour > 23
+  ) {
+    return null;
+  }
+
+  // Oś bezwzględna: godzina + 24 * offset dnia. Dzięki temu ciągłość
+  // okna przez północ to zwykłe +1, a brakująca godzina (np. brak cen
+  // jutra albo luka w danych) przerywa okno.
+  const byAbsoluteHour = new Map<
+    number,
+    { hour: number; dayOffset: 0 | 1; netto: number }
+  >();
+  const addHours = (
+    hourly: HourlyPrice[] | null | undefined,
+    dayOffset: 0 | 1,
+    include: (hour: number) => boolean,
+  ) => {
+    if (!Array.isArray(hourly)) return;
+    for (const item of hourly) {
+      if (
+        !item ||
+        !Number.isInteger(item.hour) ||
+        item.hour < 0 ||
+        item.hour > 23 ||
+        !include(item.hour) ||
+        !Number.isFinite(item.netto_kwh)
+      ) {
+        continue;
+      }
+      const absolute = dayOffset * 24 + item.hour;
+      if (!byAbsoluteHour.has(absolute)) {
+        byAbsoluteHour.set(absolute, {
+          hour: item.hour,
+          dayOffset,
+          netto: item.netto_kwh,
+        });
+      }
+    }
+  };
+
+  if (currentHour < 7) {
+    // Po północy: reszta dzisiejszej nocy od bieżącej godziny.
+    addHours(todayHourly, 0, (hour) => hour >= currentHour && hour < 7);
+  } else {
+    // Przed północą: dziś od max(22:00, bieżąca godzina) + jutro 00–06.
+    const earliestStart = Math.max(22, currentHour);
+    addHours(todayHourly, 0, (hour) => hour >= earliestStart);
+    addHours(tomorrowHourly, 1, (hour) => hour < 7);
+  }
+
+  const ordered = [...byAbsoluteHour.entries()].sort((a, b) => a[0] - b[0]);
+  let result: NightPriceWindow | null = null;
+  for (let i = 0; i <= ordered.length - lengthHours; i++) {
+    let sum = 0;
+    let continuous = true;
+    for (let j = 0; j < lengthHours; j++) {
+      if (j > 0 && ordered[i + j][0] !== ordered[i + j - 1][0] + 1) {
+        continuous = false;
+        break;
+      }
+      sum += ordered[i + j][1].netto;
+    }
+    if (!continuous) continue;
+    const avg = sum / lengthHours;
+    if (result === null || avg < result.avgNetto) {
+      const first = ordered[i][1];
+      const lastAbsolute = ordered[i + lengthHours - 1][0];
+      const endAbsolute = lastAbsolute + 1;
+      const endDayOffset = (endAbsolute >= 24 ? 1 : 0) as 0 | 1;
+      result = {
+        start: first.hour,
+        end: endAbsolute % 24,
+        avgNetto: Number(avg.toFixed(4)),
+        avgBrutto: Number((avg * 1.23).toFixed(4)),
+        startDayOffset: first.dayOffset,
+        endDayOffset,
+        crossesMidnight: endDayOffset !== first.dayOffset,
+      };
+    }
+  }
+  return result;
 }
 
 export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
@@ -489,60 +775,80 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
 export function findWorstWindow(
   hourly: HourlyPrice[],
   lengthHours: number,
+  options?: FindWindowOptions,
 ): PriceWindow | null {
-  if (!Array.isArray(hourly) || hourly.length < lengthHours || lengthHours <= 0) {
-    return null;
-  }
-  let worst: PriceWindow = {
-    start: 0,
-    end: lengthHours,
-    avgNetto: -Infinity,
-    avgBrutto: -Infinity,
-  };
-  for (let i = 0; i <= hourly.length - lengthHours; i++) {
-    let sum = 0;
-    for (let j = 0; j < lengthHours; j++) {
-      sum += hourly[i + j].netto_kwh;
-    }
-    const avg = sum / lengthHours;
-    if (avg > worst.avgNetto) {
-      worst = {
-        start: hourly[i].hour,
-        end: (hourly[i + lengthHours - 1].hour + 1) % 24,
-        avgNetto: Number(avg.toFixed(4)),
-        avgBrutto: Number((avg * 1.23).toFixed(4)),
-      };
-    }
-  }
-  return worst;
+  return findExtremeWindow(hourly, lengthHours, options, 'worst');
 }
 
 export function parseQuarterHours(
   rows: Array<{ period?: string; rce_pln?: number | string }>,
 ): QuarterHourPrice[] {
-  const out: QuarterHourPrice[] = [];
+  // Najpierw parsujemy i walidujemy wszystkie wiersze. Okres musi być
+  // kompletny: „HH:MM” albo „HH:MM - HH:MM” (format PSE) — zakotwiczenie
+  // na końcu odrzuca np. „12:00abc”, które wcześniej przechodziło jako 12:00.
+  interface ParsedRow {
+    period: string;
+    hour: number;
+    minute: number;
+    priceMwh: number;
+    periodKey: string;
+  }
+  const parsed: ParsedRow[] = [];
   for (const row of rows || []) {
-    const period = String(row.period || '').trim();
-    const hour = Number(period.slice(0, 2));
-    const minute = Number(period.slice(3, 5));
+    const period = String(row?.period || '').trim();
+    // Koniec przedziału („- HH:MM”) jest tylko dopuszczalnym sufiksem —
+    // cenę przypisujemy do godziny startowej i nie walidujemy końca
+    // (formaty typu „23:45 - 24:00” muszą przechodzić).
+    const match = period.match(/^(\d{1,2}):(\d{2})(?:\s*-\s*\d{1,2}:\d{2})?$/);
+    if (!match) continue;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
     const priceMwh = Number(row.rce_pln);
     if (
-      Number.isNaN(hour) ||
       hour < 0 ||
       hour > 23 ||
+      // Minuty muszą wskazywać początek kwadransa — odrzucamy np. „12:99”
+      // i niepełne przesunięcia w rodzaju „12:07”.
+      minute < 0 ||
+      minute > 59 ||
+      minute % 15 !== 0 ||
       Number.isNaN(priceMwh) ||
       !Number.isFinite(priceMwh)
     ) {
       continue;
     }
-    const quarter = Number.isNaN(minute) ? 0 : Math.floor(minute / 15);
-    const nettoKwh = priceMwh / 1000;
+    parsed.push({
+      period,
+      hour,
+      minute,
+      priceMwh,
+      periodKey: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    });
+  }
+
+  // Deduplikacja po okresie startowym (HH:MM), pierwszy wiersz wygrywa.
+  // Jedyny wyjątek to jesienna zmiana czasu: dobę 25-godzinną uznajemy
+  // wyłącznie przy dokładnie 100 wierszach i 96 unikalnych okresach
+  // (pełna doba + powtórzona godzina 02:00–02:59). Sama liczba >96 nie
+  // wystarcza — duplikat 02:00 w zwykłej dobie (97 wierszy) ma być
+  // odrzucony, a nie uśredniany jako piąty kwadrans godziny.
+  const uniquePeriods = new Set(parsed.map((row) => row.periodKey)).size;
+  const isLongDstDay =
+    Array.isArray(rows) && rows.length === 100 && uniquePeriods === 96;
+  const seenPeriods = new Map<string, number>();
+  const out: QuarterHourPrice[] = [];
+  for (const row of parsed) {
+    const occurrences = seenPeriods.get(row.periodKey) ?? 0;
+    const maxOccurrences = isLongDstDay && row.hour === 2 ? 2 : 1;
+    if (occurrences >= maxOccurrences) continue; // duplikat wiersza z API
+    seenPeriods.set(row.periodKey, occurrences + 1);
+    const nettoKwh = row.priceMwh / 1000;
     const bruttoKwh = nettoKwh * 1.23;
     out.push({
-      period: period || `${String(hour).padStart(2, '0')}:00`,
-      hour,
-      quarter,
-      rce_mwh: Number(priceMwh.toFixed(2)),
+      period: row.period,
+      hour: row.hour,
+      quarter: row.minute / 15,
+      rce_mwh: Number(row.priceMwh.toFixed(2)),
       netto_kwh: Number(nettoKwh.toFixed(4)),
       brutto_kwh: Number(bruttoKwh.toFixed(4)),
     });
@@ -571,6 +877,10 @@ export function aggregateQuarterHoursToHourly(
       rce_mwh: Number(avgMwh.toFixed(2)),
       netto_kwh: Number(nettoKwh.toFixed(4)),
       brutto_kwh: Number(bruttoKwh.toFixed(4)),
+      // Niepełna godzina (<4 kwadransów) jest oznaczona, a nie uśredniana
+      // po cichu — UI może pokazać przy niej uwagę o niepełnych danych.
+      quartersCount: buckets[h].length,
+      complete: buckets[h].length >= 4,
     });
   }
   return hourly;
@@ -605,6 +915,7 @@ export function summarizeHourlyDay(
   return {
     date: dateStr,
     available: hourly.length > 0,
+    stale: false,
     hourly,
     summary,
   };
