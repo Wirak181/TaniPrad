@@ -2198,11 +2198,13 @@ export function calculateHomeAudit(input: HomeAuditInput): HomeAuditResult {
   })();
 
   const recommendSwitch: HomeAuditResult['tariffVerdict']['recommendSwitch'] =
-    flexibilityPct >= 40
-      ? 'consider_dynamic'
-      : flexibilityPct >= 25
-        ? 'consider_g12w'
-        : 'stay_g11';
+    totalAnnualKwh < 1200 || potentialDynamicShiftSavingsPln < 120
+      ? 'stay_g11'
+      : flexibilityPct >= 40
+        ? 'consider_dynamic'
+        : flexibilityPct >= 25
+          ? 'consider_g12w'
+          : 'stay_g11';
 
   const tariffVerdict: HomeAuditResult['tariffVerdict'] = isG11
     ? recommendSwitch === 'stay_g11'
@@ -2210,20 +2212,23 @@ export function calculateHomeAudit(input: HomeAuditInput): HomeAuditResult {
           isG11: true,
           recommendSwitch,
           headline: 'Zostań w G11 — przesuwanie godzin nie obniży Twojego rachunku',
-          detail: `Tylko ${flexibilityPct}% Twojego zużycia można przełożyć na inne godziny. Skup się na nawykach i najdroższych sprzętach z listy poniżej.`,
+          detail:
+            totalAnnualKwh < 1200 || potentialDynamicShiftSavingsPln < 120
+              ? `Przy zużyciu ok. ${totalAnnualKwh.toLocaleString('pl-PL')} kWh/rok ewentualna różnica w innej taryfie byłaby niewielka (poniżej 120 zł/rok), a zmiana niesie ryzyko dopłaty w drogich godzinach.`
+              : `Tylko ${flexibilityPct}% Twojego zużycia można przełożyć na inne godziny. Skup się na nawykach i najdroższych sprzętach z listy poniżej.`,
         }
       : recommendSwitch === 'consider_g12w'
         ? {
             isG11: true,
             recommendSwitch,
             headline: `Aż ${flexibilityPct}% zużycia możesz przełożyć — warto policzyć G12w`,
-            detail: `W obecnej G11 godzina nie zmienia ceny. W taryfie dynamicznej przekładanie tych sprzętów dałoby orientacyjnie ok. +${potentialDynamicShiftSavingsPln.toLocaleString('pl-PL')} zł/rok.`,
+            detail: `W obecnej G11 godzina nie zmienia ceny. Przekładanie tych sprzętów w taryfie dynamicznej dałoby maksymalnie ok. +${potentialDynamicShiftSavingsPln.toLocaleString('pl-PL')} zł/rok. Warunek: realne przełożenie powyżej ~40% zużycia poza szczyt (bezpłatna zmiana taryfy przysługuje raz na 12 miesięcy; przy słabszej dyscyplinie rachunek może wzrosnąć).`,
           }
         : {
             isG11: true,
             recommendSwitch,
             headline: `Duży potencjał (${flexibilityPct}% do przełożenia) — sprawdź G12w lub dynamiczną`,
-            detail: `W G11 płacisz tyle samo całą dobę. Przenosząc pranie, grzanie lub ładowanie na tańsze godziny, zyskasz ok. +${potentialDynamicShiftSavingsPln.toLocaleString('pl-PL')} zł/rok.`,
+            detail: `W G11 płacisz tyle samo całą dobę. Przenosząc pranie, grzanie lub ładowanie na tańsze godziny, zyskasz maksymalnie ok. +${potentialDynamicShiftSavingsPln.toLocaleString('pl-PL')} zł/rok. Warunek: realne przełożenie powyżej ~40% zużycia poza szczyt (bezpłatna zmiana taryfy przysługuje raz na 12 miesięcy; przy słabszej dyscyplinie rachunek może wzrosnąć).`,
           }
     : isTouZoneTariff
       ? {
@@ -2308,9 +2313,16 @@ export function mapAuditToTodayBillParams(audit: HomeAuditResult): {
       i.spec.id === 'electric_heating' ||
       i.spec.id === 'ev',
   );
+  const hasHouseItem = audit.enabledItems.some(
+    (i) => i.spec.room === 'house_garage',
+  );
   return {
     monthlyBillPln,
-    billProfile: hasHeatOrEv ? 'heat_ev' : 'standard',
+    billProfile: hasHeatOrEv
+      ? 'heat_ev'
+      : !hasHouseItem && audit.totalAnnualKwh < 2800
+        ? 'flat'
+        : 'standard',
   };
 }
 
@@ -2545,4 +2557,93 @@ export function migratePersistedAudit(
   }
 
   return fallback;
+}
+
+export interface PlannerDeviceMetricInput {
+  id: string;
+  kwh: number;
+  cyclesPerYear: number;
+  loudAtNight: boolean;
+  hasWindow: boolean;
+  todayWindowAvgBrutto: number | null;
+}
+
+export interface PlannerDeviceSavingResult {
+  todayCycleSavingPln: number;
+  annualStableSavingPln: number;
+  blockedByQuietHours: boolean;
+}
+
+export interface PlannerSavingsSummary {
+  byId: Record<string, PlannerDeviceSavingResult>;
+  totalAnnualStableSavingPln: number;
+  totalTodayCycleSavingPln: number;
+  hasEligibleWindow: boolean;
+}
+
+/**
+ * Spójne wyliczenie oszczędności w podwidoku „2. Kiedy włączać”:
+ * - koszt pojedynczego cyklu (todayCycleSavingPln) opiera się na dzisiejszym oknie vs szczycie,
+ * - szacunek roczny (annualStableSavingPln) używa stabilnego uśrednionego spreadu (rollingSpreadBrutto),
+ * - głośne urządzenia w nocy przy ciszy nocnej w bloku są wykluczone z sumy (0 zł).
+ */
+export function computePlannerSavingsSummary(input: {
+  items: PlannerDeviceMetricInput[];
+  todayWorst3AvgBrutto: number | null;
+  rollingSpreadBrutto: number;
+  plannerMode: 'day' | 'night' | 'g12w';
+  flatQuietHours: boolean;
+}): PlannerSavingsSummary {
+  const byId: Record<string, PlannerDeviceSavingResult> = {};
+  let totalAnnualStableSavingPln = 0;
+  let totalTodayCycleSavingPln = 0;
+  let hasEligibleWindow = false;
+  const safeRollingSpread = Math.max(
+    0,
+    Number.isFinite(input.rollingSpreadBrutto) ? input.rollingSpreadBrutto : 0,
+  );
+
+  for (const item of input.items) {
+    const blockedByQuietHours =
+      input.plannerMode === 'night' && input.flatQuietHours && item.loudAtNight;
+
+    if (
+      blockedByQuietHours ||
+      !item.hasWindow ||
+      item.todayWindowAvgBrutto === null ||
+      input.todayWorst3AvgBrutto === null
+    ) {
+      byId[item.id] = {
+        todayCycleSavingPln: 0,
+        annualStableSavingPln: 0,
+        blockedByQuietHours,
+      };
+      continue;
+    }
+
+    hasEligibleWindow = true;
+    const todayDiff = Math.max(
+      0,
+      input.todayWorst3AvgBrutto - item.todayWindowAvgBrutto,
+    );
+    const todayCycleSavingPln = Number((item.kwh * todayDiff).toFixed(2));
+    const annualStableSavingPln = Math.max(
+      0,
+      Math.round(item.kwh * item.cyclesPerYear * safeRollingSpread),
+    );
+    byId[item.id] = {
+      todayCycleSavingPln,
+      annualStableSavingPln,
+      blockedByQuietHours: false,
+    };
+    totalTodayCycleSavingPln += todayCycleSavingPln;
+    totalAnnualStableSavingPln += annualStableSavingPln;
+  }
+
+  return {
+    byId,
+    totalAnnualStableSavingPln,
+    totalTodayCycleSavingPln: Number(totalTodayCycleSavingPln.toFixed(2)),
+    hasEligibleWindow,
+  };
 }

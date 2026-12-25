@@ -7,6 +7,7 @@ import {
   buildPresetInventory,
   calculateHomeAudit,
   computeApplianceAnnualKwh,
+  computePlannerSavingsSummary,
   fitInventoryToTargetBill,
   mapAuditToPvBessParams,
   mapAuditToTodayBillParams,
@@ -594,4 +595,55 @@ test('Appliances: przypadki brzegowe, kalibracja over/belowFixedFloor i solver f
   assert.ok(makeAtKwh(1100).ureThresholdNote?.includes('1 200 kWh'));
   assert.ok(makeAtKwh(2650).ureThresholdNote?.includes('2 800 kWh'));
   assert.ok(makeAtKwh(3000).ureThresholdNote?.includes('2 800 kWh'));
+});
+
+test('Appliances: computePlannerSavingsSummary wyklucza głośne sprzęty w nocy i używa rolling spread', () => {
+  const res = computePlannerSavingsSummary({
+    items: [
+      {
+        id: 'washer',
+        kwh: 1,
+        cyclesPerYear: 200,
+        loudAtNight: true,
+        hasWindow: true,
+        todayWindowAvgBrutto: 0.4,
+      },
+      {
+        id: 'dryer',
+        kwh: 2,
+        cyclesPerYear: 100,
+        loudAtNight: true,
+        hasWindow: true,
+        todayWindowAvgBrutto: 0.4,
+      },
+      {
+        id: 'dishwasher',
+        kwh: 1.5,
+        cyclesPerYear: 200,
+        loudAtNight: false,
+        hasWindow: true,
+        todayWindowAvgBrutto: 0.5,
+      },
+    ],
+    todayWorst3AvgBrutto: 1.5, // dzisiejszy szczyt ekstremalny (1.00 różnicy)
+    rollingSpreadBrutto: 0.4, // stabilny spread roczny (0.40 różnicy)
+    plannerMode: 'night',
+    flatQuietHours: true,
+  });
+
+  // Głośne sprzęty w bloku w nocy mają 0 zł w sumie
+  assert.equal(res.byId.washer.blockedByQuietHours, true);
+  assert.equal(res.byId.washer.todayCycleSavingPln, 0);
+  assert.equal(res.byId.washer.annualStableSavingPln, 0);
+  assert.equal(res.byId.dryer.blockedByQuietHours, true);
+  assert.equal(res.byId.dryer.annualStableSavingPln, 0);
+
+  // Cicha zmywarka liczy dzisiaj = 1.5 * (1.5 - 0.5) = 1.50 zł/cykl
+  // a rocznie ze stabilnego spreadu = 1.5 * 200 * 0.4 = 120 zł/rok (nie 300!)
+  assert.equal(res.byId.dishwasher.blockedByQuietHours, false);
+  assert.equal(res.byId.dishwasher.todayCycleSavingPln, 1.5);
+  assert.equal(res.byId.dishwasher.annualStableSavingPln, 120);
+  assert.equal(res.totalTodayCycleSavingPln, 1.5);
+  assert.equal(res.totalAnnualStableSavingPln, 120);
+  assert.equal(res.hasEligibleWindow, true);
 });

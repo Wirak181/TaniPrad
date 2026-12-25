@@ -47,7 +47,7 @@ export function StaticReferenceTable({ operator }: StaticReferenceTableProps) {
               Tabela zużycia wszystkich {APPLIANCE_CATALOG.length} sprzętów ({operator.name})
             </strong>
             <span className="ref-table-summary-sub">
-              Stawka G11 ok. {g11Rate.toFixed(2).replace('.', ',')} zł/kWh brutto z przesyłem, bez opłat stałych
+              Katalogowe wartości średnie (niezależne od Twoich ustawień powyżej) · stawka G11 ok. {g11Rate.toFixed(2).replace('.', ',')} zł/kWh brutto, bez opłat stałych
             </span>
           </span>
           <span className="faq-chevron" aria-hidden="true">

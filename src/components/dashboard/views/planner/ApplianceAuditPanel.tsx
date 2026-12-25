@@ -25,6 +25,7 @@ import {
   UndoIcon,
 } from '../../../Icons';
 import type { HomeInventorySnapshot, WizardDraftState } from '../../useHomeInventory';
+import { NextStepBar } from '../../NextStepBar';
 import { ApplianceRow } from './ApplianceRow';
 import { AuditWizard } from './AuditWizard';
 import { BillStructureBar } from './BillStructureBar';
@@ -67,6 +68,7 @@ interface ApplianceAuditPanelProps {
   billsAverageMonthlyPln: number | null;
   onTransferToPvBess: () => void;
   onTransferToToday: () => void;
+  onOpenBillsCsv: () => void;
   onSwitchToSchedule: () => void;
 }
 
@@ -97,6 +99,7 @@ export function ApplianceAuditPanel({
   billsAverageMonthlyPln,
   onTransferToPvBess,
   onTransferToToday,
+  onOpenBillsCsv,
   onSwitchToSchedule,
 }: ApplianceAuditPanelProps) {
   const [expandedIds, setExpandedIds] = useState<Set<ApplianceId>>(
@@ -109,9 +112,11 @@ export function ApplianceAuditPanel({
   const [showAllActive, setShowAllActive] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [showFullCatalog, setShowFullCatalog] = useState(false);
-  const [collapseChartByDefault] = useState(
-    () => audit.tariffVerdict.isG11 && audit.flexibilityPct < 20,
+  const [chartOpen, setChartOpen] = useState(
+    () => !(audit.tariffVerdict.isG11 && audit.flexibilityPct < 20),
   );
+  const [calPeriodMonths, setCalPeriodMonths] = useState<1 | 2>(1);
+  const [calBillText, setCalBillText] = useState(targetBillInput);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [inventoryUndo, setInventoryUndo] = useState<{
     label: string;
@@ -142,13 +147,23 @@ export function ApplianceAuditPanel({
     };
   }, [presetsOpen]);
 
-  const parsedTargetBillInput = Number(targetBillInput.replace(',', '.'));
+  useEffect(() => {
+    if (calPeriodMonths === 1) {
+      setCalBillText(targetBillInput);
+    } else if (targetBillInput.trim() === '') {
+      setCalBillText('');
+    }
+  }, [targetBillInput, calPeriodMonths]);
+
+  const minCalBill = 25 * calPeriodMonths;
+  const maxCalBill = 5000 * calPeriodMonths;
+  const parsedTargetBillInput = Number(calBillText.replace(',', '.'));
   const targetBillError =
-    targetBillInput.trim() !== '' &&
+    calBillText.trim() !== '' &&
     (!Number.isFinite(parsedTargetBillInput) ||
-      parsedTargetBillInput < 25 ||
-      parsedTargetBillInput > 5000)
-      ? 'Wpisz kwotę od 25 do 5 000 zł/mies.'
+      parsedTargetBillInput < minCalBill ||
+      parsedTargetBillInput > maxCalBill)
+      ? `Wpisz kwotę od ${minCalBill.toLocaleString('pl-PL')} do ${maxCalBill.toLocaleString('pl-PL')} zł.`
       : null;
 
   const showWizard = !completedWizard || editingWizard;
@@ -217,6 +232,28 @@ export function ApplianceAuditPanel({
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
+    });
+  }
+
+  function handleFocusTopAppliance(id: ApplianceId) {
+    setSearchQuery('');
+    setShowFullCatalog(true);
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    window.requestAnimationFrame(() => {
+      const row = document.getElementById(`audit-row-${id}`);
+      if (row) {
+        const reduced =
+          typeof window !== 'undefined' &&
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        row.scrollIntoView({
+          behavior: reduced ? 'auto' : 'smooth',
+          block: 'nearest',
+        });
+      }
     });
   }
 
@@ -448,6 +485,15 @@ export function ApplianceAuditPanel({
             {audit.tariffVerdict.headline}
           </div>
           <p className="verdict-strip-note">{audit.tariffVerdict.detail}</p>
+          {audit.tariffVerdict.recommendSwitch !== 'stay_g11' && (
+            <p className="verdict-strip-note">
+              <strong>Uwaga przed zmianą:</strong> to potencjał maksymalny przy
+              regularnym pilnowaniu godzin (próg opłacalności G12/G12w to ok.
+              40% zużycia w tanich godzinach; bezpłatna zmiana taryfy
+              przysługuje raz na 12 miesięcy). Najbezpieczniej zweryfikować swój
+              obecny nawyk na pliku CSV z licznika w zakładce Rachunki.
+            </p>
+          )}
           <div className="audit-hero-cta">
             {audit.tariffVerdict.recommendSwitch !== 'stay_g11' ? (
               <button
@@ -483,26 +529,37 @@ export function ApplianceAuditPanel({
           ) : (
             audit.topConsumers.map((item, idx) => (
               <div key={item.spec.id} className="audit-top-item-wrap">
-                <div className="audit-top-item">
-                  <span>
-                    <span className="mono c-muted audit-top-idx">
-                      0{idx + 1}
+                <button
+                  type="button"
+                  className="audit-top-btn"
+                  onClick={() => handleFocusTopAppliance(item.spec.id)}
+                >
+                  <div className="audit-top-item">
+                    <span>
+                      <span className="mono c-muted audit-top-idx">
+                        0{idx + 1}
+                      </span>
+                      {item.spec.name}
                     </span>
-                    {item.spec.name}
-                  </span>
-                  <strong className="tabular">
-                    ok. {Math.round(item.monthlyPln)} zł/mies.{' '}
-                    <span className="audit-top-annual">
-                      ({Math.round(item.annualPln).toLocaleString('pl-PL')} zł/rok)
-                    </span>
-                  </strong>
-                </div>
-                <div className="top-share-track" aria-hidden="true">
-                  <div
-                    className="top-share-fill"
-                    style={{ width: `${Math.min(100, Math.max(4, item.sharePct))}%` }}
-                  />
-                </div>
+                    <strong className="tabular">
+                      ok. {Math.round(item.monthlyPln)} zł/mies.{' '}
+                      <span className="audit-top-pct">
+                        ({item.sharePct}%)
+                      </span>{' '}
+                      <span className="audit-top-annual">
+                        · {Math.round(item.annualPln).toLocaleString('pl-PL')} zł/rok
+                      </span>
+                    </strong>
+                  </div>
+                  <div className="top-share-track" aria-hidden="true">
+                    <div
+                      className="top-share-fill"
+                      style={{
+                        width: `${Math.min(100, Math.max(4, item.sharePct))}%`,
+                      }}
+                    />
+                  </div>
+                </button>
               </div>
             ))
           )}
@@ -518,21 +575,84 @@ export function ApplianceAuditPanel({
       <div className="audit-calibration-bar">
         <div className="audit-cal-input-group">
           <div className="audit-cal-field">
-            <label htmlFor="audit-target-bill" className="calc-inline-label">
-              Twój rachunek (zł/mies.)
-            </label>
+            <div className="audit-bill-period-row">
+              <label
+                htmlFor="audit-target-bill"
+                className="calc-inline-label"
+                style={{ marginBottom: 0 }}
+              >
+                {calPeriodMonths === 1
+                  ? 'Twój rachunek (zł/mies.)'
+                  : 'Kwota na fakturze (za 2 mies.)'}
+              </label>
+              <div
+                className="seg-group"
+                role="group"
+                aria-label="Okres rachunku do kalibracji"
+              >
+                <button
+                  type="button"
+                  className={`seg-btn ${calPeriodMonths === 1 ? 'active' : ''}`}
+                  onClick={() => {
+                    setCalPeriodMonths(1);
+                    setCalBillText(targetBillInput);
+                  }}
+                >
+                  za 1 mies.
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${calPeriodMonths === 2 ? 'active' : ''}`}
+                  onClick={() => {
+                    setCalPeriodMonths(2);
+                    const n = Number(targetBillInput.replace(',', '.'));
+                    setCalBillText(
+                      targetBillInput.trim() !== '' && Number.isFinite(n)
+                        ? String(Math.round(n * 2))
+                        : '',
+                    );
+                  }}
+                >
+                  za 2 mies.
+                </button>
+              </div>
+            </div>
             <input
               id="audit-target-bill"
               className="bills-input tabular"
               type="number"
               inputMode="decimal"
-              min="25"
-              max="5000"
-              placeholder="np. 320"
+              min={minCalBill}
+              max={maxCalBill}
+              placeholder={calPeriodMonths === 1 ? 'np. 320' : 'np. 640'}
               aria-invalid={Boolean(targetBillError) || undefined}
-              value={targetBillInput}
-              onChange={(e) => onChangeTargetBill(e.target.value)}
+              value={calBillText}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setCalBillText(raw);
+                const trimmed = raw.trim();
+                if (trimmed === '') {
+                  onChangeTargetBill('');
+                  return;
+                }
+                const num = Number(trimmed.replace(',', '.'));
+                if (
+                  Number.isFinite(num) &&
+                  num >= minCalBill &&
+                  num <= maxCalBill
+                ) {
+                  onChangeTargetBill(String(Math.round(num / calPeriodMonths)));
+                }
+              }}
             />
+            {calPeriodMonths === 2 &&
+              calBillText.trim() !== '' &&
+              !targetBillError &&
+              Number.isFinite(parsedTargetBillInput) && (
+                <p className="today-bill-equiv tabular">
+                  = ok. {Math.round(parsedTargetBillInput / 2)} zł/mies.
+                </p>
+              )}
             {targetBillError && (
               <p className="field-error-note" role="alert">
                 {targetBillError}
@@ -543,11 +663,13 @@ export function ApplianceAuditPanel({
             <button
               type="button"
               className="btn-ghost"
-              onClick={() =>
-                onChangeTargetBill(String(Math.round(billsAverageMonthlyPln)))
-              }
+              onClick={() => {
+                const monthly = Math.round(billsAverageMonthlyPln);
+                onChangeTargetBill(String(monthly));
+                setCalBillText(String(monthly * calPeriodMonths));
+              }}
             >
-              Wczytaj średnią ({Math.round(billsAverageMonthlyPln)} zł)
+              Wczytaj średnią ({Math.round(billsAverageMonthlyPln)} zł/mies.)
             </button>
           )}
         </div>
@@ -665,20 +787,23 @@ export function ApplianceAuditPanel({
         </div>
       </div>
 
-      {/* Wykres 24h — domyślnie zwinięty dla G11 z niską elastycznością */}
-      {collapseChartByDefault ? (
-        <details className="method-details audit-chart-disclosure">
-          <summary className="method-summary">
-            Zobacz, kiedy Twój dom zużywa najwięcej prądu (wykres 24h)
-            <ChevronDownIcon size={14} />
-          </summary>
-          <div className="audit-chart-disclosure-body">
+      {/* Wykres 24h — kontrolowany przycisk (bez zamrożonego <details>) */}
+      <div className="audit-chart-disclosure">
+        <button
+          type="button"
+          className="audit-chart-toggle"
+          aria-expanded={chartOpen}
+          onClick={() => setChartOpen((prev) => !prev)}
+        >
+          <span>Szacowany profil zużycia 24h (modelowy)</span>
+          <ChevronDownIcon size={14} />
+        </button>
+        {chartOpen && (
+          <div className="audit-chart-toggle-body">
             <LoadProfile24hChart audit={audit} />
           </div>
-        </details>
-      ) : (
-        <LoadProfile24hChart audit={audit} />
-      )}
+        )}
+      </div>
 
       {/* WARSTWA 3: Lista sprzętów (TOP 5 domyślnie, wyszukiwarka na żądanie) */}
       <div className="audit-group">
@@ -802,15 +927,16 @@ export function ApplianceAuditPanel({
           Policz fotowoltaikę i magazyn
           <ArrowRightIcon size={14} />
         </button>
-        <button
-          type="button"
-          className="btn-ghost"
-          onClick={onTransferToToday}
-        >
-          Porównaj taryfy dla tego rachunku
-          <ArrowRightIcon size={14} />
-        </button>
       </div>
+
+      <NextStepBar
+        title="Zweryfikuj wynik na prawdziwych danych z licznika"
+        description="Plik CSV z portalu operatora pokaże Twój realny udział tanich godzin bez zgadywania."
+        primaryLabel="Sprawdź swój nawyk na CSV z licznika"
+        onPrimary={onOpenBillsCsv}
+        secondaryLabel="Porównaj taryfy dla tego rachunku"
+        onSecondary={onTransferToToday}
+      />
     </div>
   );
 }

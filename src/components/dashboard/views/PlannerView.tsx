@@ -7,12 +7,14 @@ import type {
   HomeAuditPresetId,
   HomeAuditResult,
   HomeSurveyProfile,
+  PlannerDeviceSavingResult,
 } from '@/lib/appliances';
 import {
   computeWindowDelayMinutes,
   type PolandClockSnapshot,
 } from '@/lib/clock';
 import type {
+  BillTariffType,
   NightPriceWindow,
   OperatorId,
   OperatorInfo,
@@ -45,6 +47,12 @@ interface PlannerViewProps {
   allAppliances: ApplianceComputed[];
   selectedDevices: DeviceId[];
   onToggleDevice: (id: DeviceId) => void;
+  hasPlannerOverrides: boolean;
+  onResetPlannerOverrides: () => void;
+  plannerSavingsById: Record<string, PlannerDeviceSavingResult>;
+  totalTodayCycleSavings: number;
+  currentTariff: BillTariffType;
+  onChangeCurrentTariff: (t: BillTariffType) => void;
   flatQuietHours: boolean;
   onToggleQuietHours: (checked: boolean) => void;
   isTodayG12wOffPeak: boolean;
@@ -90,6 +98,7 @@ interface PlannerViewProps {
   billsAverageMonthlyPln: number | null;
   onTransferToPvBess: () => void;
   onTransferToToday: () => void;
+  onOpenBillsCsv: () => void;
 }
 
 export function PlannerView({
@@ -103,6 +112,12 @@ export function PlannerView({
   allAppliances,
   selectedDevices,
   onToggleDevice,
+  hasPlannerOverrides,
+  onResetPlannerOverrides,
+  plannerSavingsById,
+  totalTodayCycleSavings,
+  currentTariff,
+  onChangeCurrentTariff,
   flatQuietHours,
   onToggleQuietHours,
   isTodayG12wOffPeak,
@@ -138,6 +153,7 @@ export function PlannerView({
   billsAverageMonthlyPln,
   onTransferToPvBess,
   onTransferToToday,
+  onOpenBillsCsv,
 }: PlannerViewProps) {
   const [showOtherDevices, setShowOtherDevices] = useState(false);
   const [sessionTouchedDevices, setSessionTouchedDevices] = useState<Set<DeviceId>>(
@@ -194,35 +210,48 @@ export function PlannerView({
         </div>
         <h1>{heading}</h1>
         {!isWizardActive && <p className="hero-subtitle">{subtitle}</p>}
+        <div className="planner-tariff-bar">
+          <label htmlFor="planner-tariff-select">Twoja obecna taryfa</label>
+          <select
+            id="planner-tariff-select"
+            value={currentTariff}
+            onChange={(e) =>
+              onChangeCurrentTariff(e.target.value as BillTariffType)
+            }
+          >
+            <option value="G11">G11 (stała cena całą dobę)</option>
+            <option value="G12">G12 (taniej w nocy i 13–15)</option>
+            <option value="G12w">G12w (taniej w nocy, 13–15 i weekendy)</option>
+            <option value="dynamic">Dynamiczna (ceny co godzinę)</option>
+          </select>
+        </div>
       </header>
 
       <section id="urzadzenia" className="section-rule-tight">
-        {!isWizardActive && (
-          <div className="planner-toolbar">
-            <div
-              className="tab-underline-group"
-              role="group"
-              aria-label="Podwidok zakładki Urządzenia"
+        <div className="planner-toolbar">
+          <div
+            className="tab-underline-group"
+            role="group"
+            aria-label="Podwidok zakładki Urządzenia"
+          >
+            <button
+              type="button"
+              className={`tab-underline-btn ${subview === 'audit' ? 'active' : ''}`}
+              aria-pressed={subview === 'audit'}
+              onClick={() => onChangeSubview('audit')}
             >
-              <button
-                type="button"
-                className={`tab-underline-btn ${subview === 'audit' ? 'active' : ''}`}
-                aria-pressed={subview === 'audit'}
-                onClick={() => onChangeSubview('audit')}
-              >
-                1. Zużycie w domu
-              </button>
-              <button
-                type="button"
-                className={`tab-underline-btn ${subview === 'schedule' ? 'active' : ''}`}
-                aria-pressed={subview === 'schedule'}
-                onClick={() => onChangeSubview('schedule')}
-              >
-                2. Kiedy włączać
-              </button>
-            </div>
+              1. Zużycie w domu
+            </button>
+            <button
+              type="button"
+              className={`tab-underline-btn ${subview === 'schedule' ? 'active' : ''}`}
+              aria-pressed={subview === 'schedule'}
+              onClick={() => onChangeSubview('schedule')}
+            >
+              2. Kiedy włączać
+            </button>
           </div>
-        )}
+        </div>
 
         {subview === 'audit' ? (
           <ApplianceAuditPanel
@@ -252,6 +281,7 @@ export function PlannerView({
             billsAverageMonthlyPln={billsAverageMonthlyPln}
             onTransferToPvBess={onTransferToPvBess}
             onTransferToToday={onTransferToToday}
+            onOpenBillsCsv={onOpenBillsCsv}
             onSwitchToSchedule={() => onChangeSubview('schedule')}
           />
         ) : (
@@ -291,11 +321,13 @@ export function PlannerView({
               </label>
             </div>
 
-            {audit.tariffVerdict.isG11 && plannerMode !== 'g12w' && (
+            {plannerMode !== 'g12w' && (
               <div className="accent-note info planner-g11-banner">
                 <span>
-                  Kwoty oszczędności poniżej dotyczą taryfy dynamicznej — w G11
-                  godzina włączenia sprzętu nie zmienia rachunku.
+                  Wskazane godziny i kwoty dotyczą wyłącznie taryfy dynamicznej
+                  (różnica między najtańszym oknem a najdroższym szczytem dnia).
+                  W zwykłej taryfie G11 oszczędność z przesunięcia godziny
+                  wynosi 0 zł.
                 </span>
                 <button
                   type="button"
@@ -303,6 +335,22 @@ export function PlannerView({
                   onClick={() => onChangePlannerMode('g12w')}
                 >
                   Sprawdź strefy G12 / G12w
+                </button>
+              </div>
+            )}
+
+            {hasPlannerOverrides && (
+              <div className="planner-override-bar" role="status">
+                <span>
+                  Lista dotyczy tylko dzisiejszego planu — nie zmienia sprzętów w
+                  audycie domu.
+                </span>
+                <button
+                  type="button"
+                  className="text-link-btn"
+                  onClick={onResetPlannerOverrides}
+                >
+                  Przywróć listę z audytu
                 </button>
               </div>
             )}
@@ -425,11 +473,23 @@ export function PlannerView({
                     windowHint = quietBlockWarn
                       ? 'Głośne urządzenie w bloku — przełącz na tryb dzienny.'
                       : delayInfo.hint;
-                    if (annualSaved !== null) {
-                      savingLabel = `+${annualSaved.toLocaleString('pl-PL')} zł / rok`;
-                      savingMeta = `zamiast szczytu · cykl ${fmtPln(costBest)}`;
+                    if (quietBlockWarn) {
+                      savingLabel = 'Pominięto (cisza nocna)';
+                      savingMeta = 'nie wliczane do sumy nocnej';
                     } else {
-                      savingMeta = `cykl ${fmtPln(costBest)}`;
+                      const rowSaving = plannerSavingsById[item.id];
+                      if (rowSaving && worst3) {
+                        savingLabel =
+                          rowSaving.todayCycleSavingPln > 0
+                            ? `−${fmtPln(rowSaving.todayCycleSavingPln)} / cykl`
+                            : '0,00 zł / cykl';
+                        savingMeta = `cykl ${fmtPln(costBest)} · ok. ${rowSaving.annualStableSavingPln.toLocaleString('pl-PL')} zł/rok`;
+                      } else if (annualSaved !== null) {
+                        savingLabel = `ok. +${annualSaved.toLocaleString('pl-PL')} zł/rok`;
+                        savingMeta = `cykl ${fmtPln(costBest)}`;
+                      } else {
+                        savingMeta = `cykl ${fmtPln(costBest)}`;
+                      }
                     }
                   }
 
@@ -507,11 +567,14 @@ export function PlannerView({
                 'Zaznacz co najmniej jedno urządzenie powyżej, aby policzyć łączny szacunek.'
               ) : hasAnyPlannerWindow && plannerMode !== 'g12w' ? (
                 <>
-                  Omijając drogie godziny z wybranymi sprzętami, zaoszczędzisz{' '}
+                  Dziś za wybrane cykle różnica względem szczytu to ok.{' '}
+                  <strong>−{fmtPln(totalTodayCycleSavings)}</strong>, a przy
+                  uśrednionym spreadzie PSE rocznie ok.{' '}
                   <strong>
-                    ok. +{totalHouseholdApplianceSavings.toLocaleString('pl-PL')} zł/rok
+                    {totalHouseholdApplianceSavings.toLocaleString('pl-PL')} zł/rok
                   </strong>{' '}
-                  ({operator.name}).
+                  ({operator.name}) — pod warunkiem regularnego pilnowania
+                  godzin w taryfie dynamicznej (w G11 = 0 zł).
                 </>
               ) : plannerMode === 'g12w' ? (
                 'W taryfie G12/G12w oszczędzasz zawsze, gdy przenosisz zużycie na stałe okna 13:00–15:00, 22:00–06:00 oraz weekendy.'

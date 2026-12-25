@@ -7,6 +7,7 @@ import type {
   OperatorInfo,
   UserBillEntry,
 } from '@/lib/energy';
+import type { MeterCsvProfile } from '@/lib/meterCsv';
 import type { SeoPageConfig } from '@/lib/seo';
 import { UndoIcon } from '../../Icons';
 import { NextStepBar } from '../NextStepBar';
@@ -21,6 +22,7 @@ import type {
   BillsUndoState,
   PendingBillsImport,
 } from '../useLocalBills';
+import { MeterCsvPanel } from './MeterCsvPanel';
 
 interface BillsViewProps {
   page: SeoPageConfig;
@@ -62,8 +64,11 @@ interface BillsViewProps {
   onImportBills: (e: ChangeEvent<HTMLInputElement>) => void;
   onConfirmImport: () => void;
   onCancelImport: () => void;
+  billsSubmode: 'manual' | 'csv';
+  onChangeBillsSubmode: (m: 'manual' | 'csv') => void;
   onOpenPlanner: () => void;
   onOpenToday: () => void;
+  onTransferMeterToPvBess: (profile: MeterCsvProfile) => void;
 }
 
 export function BillsView({
@@ -102,10 +107,14 @@ export function BillsView({
   onImportBills,
   onConfirmImport,
   onCancelImport,
+  billsSubmode,
+  onChangeBillsSubmode,
   onOpenPlanner,
   onOpenToday,
+  onTransferMeterToPvBess,
 }: BillsViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [hasSavedMeterProfile, setHasSavedMeterProfile] = useState(false);
 
   useEffect(() => {
     if (sortedBills.length === 0) setConfirmClear(false);
@@ -129,17 +138,56 @@ export function BillsView({
             : 'Moje rachunki za prąd — prywatna analiza'}
         </h1>
         <p className="hero-subtitle">
-          Zapisuj faktury wyłącznie w pamięci tej przeglądarki. Zero logowania,
-          zero danych osobowych i porównanie realnej stawki z G11.
+          Zapisuj faktury wyłącznie w pamięci tej przeglądarki lub wgraj plik
+          CSV z licznika zdalnego odczytu (eLicznik / Mój Licznik / eBOK).
         </p>
+        <div
+          className="seg-group bills-mode-switch"
+          role="group"
+          aria-label="Tryb analizy rachunków"
+        >
+          <button
+            type="button"
+            className={`seg-btn ${billsSubmode === 'manual' ? 'active' : ''}`}
+            onClick={() => onChangeBillsSubmode('manual')}
+          >
+            Wpisy z faktur
+          </button>
+          <button
+            type="button"
+            className={`seg-btn ${billsSubmode === 'csv' ? 'active' : ''}`}
+            onClick={() => onChangeBillsSubmode('csv')}
+          >
+            Analiza z licznika (CSV)
+            {hasSavedMeterProfile && (
+              <span
+                className="meter-badge-dot"
+                aria-label="Zapisany profil"
+                title="Masz zapisany profil z licznika"
+              />
+            )}
+          </button>
+        </div>
       </header>
 
+      {billsSubmode === 'csv' ? (
+        <MeterCsvPanel
+          operator={operator}
+          onTransferToPvBess={onTransferMeterToPvBess}
+          onSwitchToManualBills={() => onChangeBillsSubmode('manual')}
+          onProfileStateChange={setHasSavedMeterProfile}
+        />
+      ) : (
+        <>
       <section className="section-rule" aria-label="Dodaj nowy rachunek za prąd">
         <div className="section-head-row">
           <div>
             <h2 className="section-heading">Dodaj rachunek</h2>
             <p className="section-sub">
-              Wpisz dane zbiorcze z faktury — bez numeru klienta, adresu ani PPE.
+              Wpisuj faktury z rzeczywistego odczytu licznika (bez numeru
+              klienta, adresu ani PPE). Unikaj samych prognoz i wyrównań —
+              potrafią zawyżyć stawkę za kWh i skłonić do pochopnej zmiany
+              taryfy.
             </p>
           </div>
           <button type="button" className="btn-ghost" onClick={onLoadSampleBills}>
@@ -571,11 +619,13 @@ export function BillsView({
           )}
         </div>
       </section>
+        </>
+      )}
 
       <NextStepBar
         title="Sprawdź, które urządzenia generują te rachunki"
-        description="Przejdź do ankiety sprzętów (wczyta Twoją średnią miesięczną z wpisanych faktur)."
-        primaryLabel="Przejdź do audytu sprzętów"
+        description="Przejdź do ankiety urządzeń (wczyta Twoją średnią miesięczną z wpisanych faktur)."
+        primaryLabel="Sprawdź swoje urządzenia"
         onPrimary={onOpenPlanner}
         secondaryLabel="Porównaj taryfy na Ceny dziś"
         onSecondary={onOpenToday}

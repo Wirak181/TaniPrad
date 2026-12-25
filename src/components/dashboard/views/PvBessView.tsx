@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import {
   OPERATORS,
   type BessArbitrageOutput,
+  type HabitLevel,
   type OperatorInfo,
   type OperatorId,
   type SeasonalSavingsOutput,
@@ -11,6 +12,7 @@ import {
 } from '@/lib/energy';
 import type { SeoPageConfig } from '@/lib/seo';
 import { PrinterIcon } from '../../Icons';
+import { DynamicOffersComparison } from '../DynamicOffersComparison';
 import { NextStepBar } from '../NextStepBar';
 import { fmtDeltaPln, fmtPln, rangeStyle } from '../formatters';
 
@@ -35,6 +37,8 @@ interface PvBessViewProps {
   onChangeBessCostPln: (v: number) => void;
   evKmPerYear: number;
   onChangeEvKmPerYear: (v: number) => void;
+  habitLevel: HabitLevel;
+  onChangeHabitLevel: (h: HabitLevel) => void;
   savings: SeasonalSavingsOutput;
   totalSampleDays: number;
   onOpenEv: () => void;
@@ -62,6 +66,8 @@ export function PvBessView({
   onChangeBessCostPln,
   evKmPerYear,
   onChangeEvKmPerYear,
+  habitLevel,
+  onChangeHabitLevel,
   savings,
   totalSampleDays,
   onOpenEv,
@@ -139,6 +145,13 @@ export function PvBessView({
                 Brak danych godzinowych na dzisiaj.
               </div>
             )}
+
+            <div className="accent-note warn" style={{ marginTop: '1rem' }}>
+              <strong>Masz fotowoltaikę sprzed 1 kwietnia 2022 r.?</strong> W
+              starym systemie opustów (net-metering 0,8/0,7) nie przechodź na
+              taryfę dynamiczną ani net-billing bez osobnej analizy — zmiana
+              jest nieodwracalna i w większości domów powoduje trwałą stratę.
+            </div>
           </div>
 
           <div className="split-col-right">
@@ -299,6 +312,39 @@ export function PvBessView({
               />
             </div>
 
+            <div className="habit-field">
+              <span className="calc-inline-label">
+                Jak bardzo będziesz pilnować godzin?
+              </span>
+              <div
+                className="seg-group"
+                role="group"
+                aria-label="Dyscyplina korzystania z tańszych godzin"
+              >
+                <button
+                  type="button"
+                  className={`seg-btn ${habitLevel === 'none' ? 'active' : ''}`}
+                  onClick={() => onChangeHabitLevel('none')}
+                >
+                  Nie pilnuję
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${habitLevel === 'moderate' ? 'active' : ''}`}
+                  onClick={() => onChangeHabitLevel('moderate')}
+                >
+                  Weekendy i timer
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${habitLevel === 'automated' ? 'active' : ''}`}
+                  onClick={() => onChangeHabitLevel('automated')}
+                >
+                  Automatyka / EV
+                </button>
+              </div>
+            </div>
+
             <h3 className="calc-group-title calc-group-spaced">
               II. Fotowoltaika i magazyn energii
             </h3>
@@ -369,11 +415,18 @@ export function PvBessView({
           <div className="split-col-right">
             <div className="scenario-grid" role="group" aria-label="Scenariusze oszczędności">
               <div className="scenario-item">
-                <div className="scenario-label">Ostrożny</div>
-                <div className="scenario-sub">bez pilnowania</div>
-                <div className="scenario-val tabular">
-                  {savings.conservativeAnnualSavingsPln >= 0 ? '+' : ''}
-                  {savings.conservativeAnnualSavingsPln.toLocaleString('pl-PL')} zł
+                <div className="scenario-label">Bez pilnowania</div>
+                <div className="scenario-sub">ryzyko vs G11</div>
+                <div
+                  className={`scenario-val tabular ${
+                    savings.noDisciplineAnnualSavingsPln < 0 ? 'c-red' : 'c-green'
+                  }`}
+                >
+                  {savings.noDisciplineAnnualSavingsPln > 0
+                    ? `+${savings.noDisciplineAnnualSavingsPln.toLocaleString('pl-PL')} zł`
+                    : savings.noDisciplineAnnualSavingsPln < 0
+                      ? `−${Math.abs(savings.noDisciplineAnnualSavingsPln).toLocaleString('pl-PL')} zł`
+                      : '0 zł'}
                 </div>
               </div>
               <div className="scenario-item is-base">
@@ -452,6 +505,15 @@ export function PvBessView({
                 </div>
               </div>
             </div>
+
+            {savings.bessLongPaybackWarning && (
+              <div className="accent-note warn" style={{ marginTop: '1rem' }}>
+                <strong>Długi okres zwrotu ({savings.bessPaybackYears} lat):</strong>{' '}
+                zwrot powyżej 10 lat zbliża się do typowej gwarancji ogniw lub
+                falownika. Przed inwestycją sprawdź wariant mniejszego magazynu
+                lub dopłaty.
+              </div>
+            )}
 
             <div className="seasonal-box">
               <div className="seasonal-head">
@@ -577,6 +639,27 @@ export function PvBessView({
           </div>
         </div>
       </section>
+
+      <DynamicOffersComparison
+        annualGridKwh={Math.max(
+          500,
+          Math.round(houseKwh + (evKmPerYear / 100) * 18 - pvKwp * 950 * 0.3),
+        )}
+        operatorId={operatorId}
+        operatorName={operator.name}
+        scope="local"
+        title={`Opcje taryfy dynamicznej w sieci ${operator.name}`}
+        baselineDynamicAnnualPln={
+          bessKwh > 0 ? savings.costDynamicWithBess : savings.costDynamicNoBess
+        }
+        baselineG11AnnualPln={savings.costG11}
+        collapsible={true}
+        defaultExpanded={
+          savings.recommendedTariff === 'dynamic' ||
+          savings.recommendedTariff === 'dynamic_bess'
+        }
+        showDedicatedPageLink={true}
+      />
 
       <NextStepBar
         title="Masz lub planujesz auto elektryczne?"

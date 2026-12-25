@@ -37,7 +37,11 @@ export function LoadProfile24hChart({ audit }: LoadProfile24hChartProps) {
     <div className="load-profile-box" aria-label="Dobowy profil obciążenia 24h">
       <div className="load-profile-head">
         <div>
-          <h3 className="section-heading">Kiedy Twój dom zużywa najwięcej prądu</h3>
+          <h3 className="section-heading">Szacowany profil 24h (modelowy)</h3>
+          <p className="section-sub" style={{ marginBottom: '0.375rem' }}>
+            Modelowy rozkład dla Twoich sprzętów — prawdziwy profil 24h
+            sprawdzisz w zakładce Rachunki (plik CSV z licznika).
+          </p>
           <div className="load-profile-stats" aria-live="polite">
             {audit.tariffVerdict.isG11 ? (
               <>
@@ -47,10 +51,12 @@ export function LoadProfile24hChart({ audit }: LoadProfile24hChartProps) {
                 </span>
                 <span>·</span>
                 <span>
-                  W G11 cena jest stała — w dynamicznej przesunięcie dałoby ok.{' '}
+                  W G11 cena jest stała — w dynamicznej przesunięcie przy
+                  pilnowaniu dałoby do ok.{' '}
                   <strong>
                     +{audit.potentialDynamicShiftSavingsPln.toLocaleString('pl-PL')} zł/rok
-                  </strong>
+                  </strong>{' '}
+                  (bez pilnowania możliwa strata).
                 </span>
               </>
             ) : (

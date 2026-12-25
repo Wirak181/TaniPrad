@@ -17,5 +17,25 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: 'daily' as const,
       priority: 0.9,
     })),
+    {
+      url: pageUrl('porownanie-taryf-dynamicznych'),
+      changeFrequency: 'weekly',
+      priority: 0.9,
+    },
+    {
+      url: pageUrl('metodologia'),
+      changeFrequency: 'monthly',
+      priority: 0.6,
+    },
+    {
+      url: pageUrl('polityka-prywatnosci'),
+      changeFrequency: 'yearly',
+      priority: 0.3,
+    },
+    {
+      url: pageUrl('regulamin'),
+      changeFrequency: 'yearly',
+      priority: 0.3,
+    },
   ];
 }

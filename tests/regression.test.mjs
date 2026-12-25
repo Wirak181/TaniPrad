@@ -6,6 +6,7 @@ import {
   analyzeUserBills,
   calculateEvSession,
   calculateSeasonalSavings,
+  computeG12BreakEvenPct,
   detectOperatorByZip,
   estimateBillCheck,
   estimateMonthlyFixedFeeBrutto,
@@ -579,4 +580,50 @@ test('Regresja: estimateBillCheck zbiega spójnie na progach URE dla niskich rac
       assert.equal(check.recommendedTariff, 'G11');
     }
   }
+});
+
+test('Regresja: stress-test dyscypliny (habitLevel) i próg opłacalności G12/G12w', () => {
+  const profile = JSON.parse(
+    fs.readFileSync(new URL('../src/data/pse-12m-profile.json', import.meta.url), 'utf8'),
+  );
+
+  for (const osd of ['tauron', 'pge', 'enea', 'energa', 'eon']) {
+    const pct = computeG12BreakEvenPct(osd);
+    assert.ok(pct >= 38 && pct <= 43, `Próg ${osd} poza zakresem: ${pct}%`);
+  }
+  assert.equal(computeG12BreakEvenPct('tauron'), 40.3);
+
+  const checkNone = estimateBillCheck({
+    monthlyBillPln: 300,
+    profile: 'standard',
+    operatorId: 'tauron',
+    rollingAvgBrutto: 0.75,
+    rollingCheapBrutto: 0.4,
+    rollingPeakBrutto: 1.2,
+    monthlyProfile: profile.months,
+    habitLevel: 'none',
+  });
+  assert.equal(checkNone.worthSwitching, false);
+  assert.equal(checkNone.recommendedTariff, 'G11');
+  assert.ok(checkNone.slipAnnualLossPln > 0);
+  assert.ok(checkNone.dynamicPassiveLossPln > 0);
+  assert.ok(checkNone.verdictTitle.includes('G11'));
+
+  const sNone = calculateSeasonalSavings(
+    { operatorId: 'tauron', houseKwh: 3500, pvKwp: 0, bessKwh: 0, bessCostPln: 0, evKmPerYear: 0, habitLevel: 'none' },
+    profile.months,
+  );
+  const sMod = calculateSeasonalSavings(
+    { operatorId: 'tauron', houseKwh: 3500, pvKwp: 0, bessKwh: 0, bessCostPln: 0, evKmPerYear: 0, habitLevel: 'moderate' },
+    profile.months,
+  );
+  const sAuto = calculateSeasonalSavings(
+    { operatorId: 'tauron', houseKwh: 3500, pvKwp: 0, bessKwh: 0, bessCostPln: 0, evKmPerYear: 0, habitLevel: 'automated' },
+    profile.months,
+  );
+  assert.ok(sAuto.costG12w <= sMod.costG12w && sMod.costG12w <= sNone.costG12w);
+  assert.ok(
+    sAuto.costDynamicNoBess <= sMod.costDynamicNoBess &&
+      sMod.costDynamicNoBess <= sNone.costDynamicNoBess,
+  );
 });

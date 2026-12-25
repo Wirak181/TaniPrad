@@ -5,6 +5,7 @@ import Link from 'next/link';
 import pse12mProfile from '@/data/pse-12m-profile.json';
 import {
   calculateHomeAudit,
+  computePlannerSavingsSummary,
   mapAuditToPvBessParams,
   mapAuditToTodayBillParams,
 } from '@/lib/appliances';
@@ -27,8 +28,10 @@ import {
   isG12wOffPeakDay,
   type BillProfile,
   type BillTariffType,
+  type HabitLevel,
   type PriceWindow,
 } from '@/lib/energy';
+import type { MeterCsvProfile } from '@/lib/meterCsv';
 import type { LivePseBundle } from '@/lib/pse';
 import {
   TAB_TO_PATH,
@@ -58,6 +61,7 @@ import { fmtPln, fmtWindow } from './dashboard/formatters';
 import {
   MOBILE_TABS,
   type ApplianceComputed,
+  type DeviceId,
   type PlannerMode,
   type PriceMode,
 } from './dashboard/types';
@@ -189,6 +193,11 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
   const [monthlyBillPln, setMonthlyBillPln] = useState(350);
   const [billProfile, setBillProfile] = useState<BillProfile>('standard');
   const [currentTariff, setCurrentTariff] = useState<BillTariffType>('G11');
+  const [habitLevel, setHabitLevel] = useState<HabitLevel>('moderate');
+  const [billsSubmode, setBillsSubmode] = useState<'manual' | 'csv'>('manual');
+  const [plannerOverrides, setPlannerOverrides] = useState<
+    Partial<Record<DeviceId, boolean>>
+  >({});
 
   // Audyt urządzeń (kalibracja do rachunku)
   const [targetBillInput, setTargetBillInput] = useState('');
@@ -466,11 +475,38 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
     switchTab('bess_pv');
   }
 
+  function handleTransferMeterToPvBess(profile: MeterCsvProfile) {
+    const nextHouseKwh = Math.min(
+      20000,
+      Math.max(500, profile.annualizedImportKwh),
+    );
+    const nextPvKwp = profile.hasPvExport
+      ? Math.min(15, Math.max(3, Math.round(profile.annualizedExportKwh / 665)))
+      : pvKwp;
+    setTransferUndo({
+      target: 'bess_pv',
+      label: `Przeniesiono z licznika CSV: ok. ${nextHouseKwh.toLocaleString('pl-PL')} kWh/rok${profile.hasPvExport ? ` + PV ok. ${nextPvKwp} kWp` : ''}.`,
+      prevHouseKwh: houseKwh,
+      prevPvKwp: pvKwp,
+      prevBessKwh: bessKwh,
+      prevEvKmPerYear: evKmPerYear,
+      prevPreset: preset,
+      returnTab: 'bills',
+    });
+    setPreset('custom');
+    setHouseKwh(nextHouseKwh);
+    if (profile.hasPvExport) {
+      setPvKwp(nextPvKwp);
+    }
+    switchTab('bess_pv');
+  }
+
   function handleOpenCompareFromToday() {
     const estKwh = Math.max(500, billCheck.estimatedKwh);
     const nextPv =
       billProfile === 'pv' ? Math.min(10, Math.max(3, Math.round(estKwh / 850))) : 0;
-    const nextBess = billProfile === 'standard' ? 0 : 10;
+    const nextBess =
+      billProfile === 'flat' || billProfile === 'standard' ? 0 : 10;
     const nextEvKm = billProfile === 'heat_ev' ? 12000 : 0;
     setTransferUndo({
       target: 'bess_pv',
@@ -533,6 +569,7 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
         rollingPeakBrutto: bundle.rollingPeakBrutto,
         monthlyProfile: pse12mProfile.months,
         currentTariff,
+        habitLevel,
       }),
     [
       monthlyBillPln,
@@ -542,6 +579,7 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
       bundle.rollingCheapBrutto,
       bundle.rollingPeakBrutto,
       currentTariff,
+      habitLevel,
     ],
   );
 
@@ -728,10 +766,19 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
           bessKwh,
           bessCostPln,
           evKmPerYear,
+          habitLevel,
         },
         pse12mProfile.months,
       ),
-    [prefs.operatorId, houseKwh, pvKwp, bessKwh, bessCostPln, evKmPerYear],
+    [
+      prefs.operatorId,
+      houseKwh,
+      pvKwp,
+      bessKwh,
+      bessCostPln,
+      evKmPerYear,
+      habitLevel,
+    ],
   );
 
   function applyPreset(next: 'flat' | 'house' | 'bess' | 'ev') {
@@ -819,6 +866,7 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
     return { kwh: perCycle, cyclesPerYear: cycles };
   };
 
+  const activeBessKwh = bessKwh > 0 ? bessKwh : 10;
   const allAppliances: ApplianceComputed[] = todaySummary
     ? [
         { id: 'washer', icon: <WasherIcon size={18} />, name: 'Pralka', ...getAuditCycle('washer', 1.0, 208), win: active2h, tomorrowWin: tomorrowDayBest2h, loudAtNight: true },
@@ -827,29 +875,58 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
         { id: 'boiler', icon: <BoilerIcon size={18} />, name: 'Bojler (ciepła woda)', ...getAuditCycle('boiler', 4.5, 330), win: active3h, tomorrowWin: tomorrowDayBest3h, loudAtNight: false },
         { id: 'ac', icon: <AcIcon size={18} />, name: 'Klimatyzacja (lato)', ...getAuditCycle('ac', 2.6, 90), win: dayBest3h, tomorrowWin: tomorrowDayBest3h, loudAtNight: false, dayOnly: true },
         { id: 'heat_pump', icon: <HeatPumpIcon size={18} />, name: 'Pompa ciepła z buforem', ...getAuditCycle('heat_pump', 12, 180), win: active3h, tomorrowWin: tomorrowDayBest3h, loudAtNight: false },
-        { id: 'bess', icon: <BatteryIcon size={18} />, name: 'Magazyn energii (10 kWh)', kwh: 10, cyclesPerYear: 300, win: active3h, tomorrowWin: tomorrowDayBest3h, loudAtNight: false },
+        { id: 'bess', icon: <BatteryIcon size={18} />, name: `Magazyn energii (${activeBessKwh} kWh)`, kwh: activeBessKwh, cyclesPerYear: 300, win: active3h, tomorrowWin: tomorrowDayBest3h, loudAtNight: false },
         { id: 'ev', icon: <CarIcon size={18} />, name: 'Auto elektryczne', ...getAuditCycle('ev', 25, 52), win: active4h, tomorrowWin: tomorrowDayBest4h, loudAtNight: false },
       ]
     : [];
 
-  // Planer godzin zasila się z aktywnych urządzeń w audycie (zachowując kompatybilność z BESS)
+  // Planer godzin zasila się domyślnie z audytu domu, ale odklikanie działa
+  // wyłącznie lokalnie jako plan dnia (zero cichego usuwania sprzętów z audytu).
   const auditDrivenPlannerIds = useMemo(() => {
     const ids = new Set<string>(prefs.selectedDevices.filter((d) => d === 'bess'));
     for (const item of homeAudit.enabledItems) {
       if (item.spec.plannerDeviceId) ids.add(item.spec.plannerDeviceId);
     }
-    return [...ids] as ApplianceComputed['id'][];
+    return [...ids] as DeviceId[];
   }, [homeAudit.enabledItems, prefs.selectedDevices]);
 
+  const effectivePlannerIds = useMemo(() => {
+    const set = new Set<DeviceId>(auditDrivenPlannerIds);
+    for (const [id, enabled] of Object.entries(plannerOverrides) as Array<
+      [DeviceId, boolean | undefined]
+    >) {
+      if (enabled === true) set.add(id);
+      else if (enabled === false) set.delete(id);
+    }
+    return [...set];
+  }, [auditDrivenPlannerIds, plannerOverrides]);
+
+  const hasPlannerOverrides = Object.keys(plannerOverrides).length > 0;
+
   const selectedAppliances = allAppliances.filter((item) =>
-    auditDrivenPlannerIds.includes(item.id),
+    effectivePlannerIds.includes(item.id),
   );
-  const totalHouseholdApplianceSavings = selectedAppliances.reduce((acc, item) => {
-    if (!item.win || !worst3) return acc;
-    const diffPerKwh = Math.max(0, worst3.avgBrutto - item.win.avgBrutto);
-    return acc + Math.round(item.kwh * item.cyclesPerYear * diffPerKwh);
-  }, 0);
-  const hasAnyPlannerWindow = selectedAppliances.some((item) => item.win !== null);
+  const rollingSpreadBrutto = Math.max(
+    0,
+    bundle.rollingPeakBrutto - bundle.rollingCheapBrutto,
+  );
+  const plannerSavings = computePlannerSavingsSummary({
+    items: selectedAppliances.map((item) => ({
+      id: item.id,
+      kwh: item.kwh,
+      cyclesPerYear: item.cyclesPerYear,
+      loudAtNight: Boolean(item.loudAtNight),
+      hasWindow: item.win !== null,
+      todayWindowAvgBrutto: item.win ? item.win.avgBrutto : null,
+    })),
+    todayWorst3AvgBrutto: worst3 ? worst3.avgBrutto : null,
+    rollingSpreadBrutto,
+    plannerMode,
+    flatQuietHours: prefs.flatQuietHours,
+  });
+  const totalHouseholdApplianceSavings = plannerSavings.totalAnnualStableSavingPln;
+  const totalTodayCycleSavings = plannerSavings.totalTodayCycleSavingPln;
+  const hasAnyPlannerWindow = plannerSavings.hasEligibleWindow;
 
   // Naprawa z decyzji Principal Data Visualization Specialist:
   // Na wykresie 24h klamra Najtaniej pokazuje faktyczne najtańsze 3h CAŁEJ DOBY 00–24
@@ -970,12 +1047,13 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
     );
   };
 
-  function handleTogglePlannerDevice(id: ApplianceComputed['id']) {
-    if (id === 'bess') {
-      prefs.toggleDevice('bess');
-      return;
-    }
-    homeInventory.toggleAppliance(id, { markCompleted: false });
+  function handleTogglePlannerDevice(id: DeviceId) {
+    const currentlySelected = effectivePlannerIds.includes(id);
+    setPlannerOverrides((prev) => ({ ...prev, [id]: !currentlySelected }));
+  }
+
+  function handleResetPlannerOverrides() {
+    setPlannerOverrides({});
   }
 
   return (
@@ -1074,11 +1152,17 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
             onChangeBillProfile={setBillProfile}
             currentTariff={currentTariff}
             onChangeCurrentTariff={setCurrentTariff}
+            habitLevel={habitLevel}
+            onChangeHabitLevel={setHabitLevel}
             billCheck={billCheck}
             totalSampleDays={pse12mProfile.totalSampleDays}
             onOpenCompare={handleOpenCompareFromToday}
             onOpenPlanner={() => switchTab('planner', { plannerSubview: 'audit' })}
             onOpenBills={() => switchTab('bills')}
+            onOpenBillsCsv={() => {
+              setBillsSubmode('csv');
+              switchTab('bills');
+            }}
             undoBanner={renderUndoBanner('today')}
           />
         )}
@@ -1093,8 +1177,14 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
             plannerMode={plannerMode}
             onChangePlannerMode={setPlannerMode}
             allAppliances={allAppliances}
-            selectedDevices={auditDrivenPlannerIds}
+            selectedDevices={effectivePlannerIds}
             onToggleDevice={handleTogglePlannerDevice}
+            hasPlannerOverrides={hasPlannerOverrides}
+            onResetPlannerOverrides={handleResetPlannerOverrides}
+            plannerSavingsById={plannerSavings.byId}
+            totalTodayCycleSavings={totalTodayCycleSavings}
+            currentTariff={currentTariff}
+            onChangeCurrentTariff={setCurrentTariff}
             flatQuietHours={prefs.flatQuietHours}
             onToggleQuietHours={prefs.toggleQuietHours}
             isTodayG12wOffPeak={isTodayG12wOffPeak}
@@ -1145,6 +1235,10 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
             billsAverageMonthlyPln={billsAverageMonthlyPln}
             onTransferToPvBess={handleTransferToPvBess}
             onTransferToToday={handleTransferToToday}
+            onOpenBillsCsv={() => {
+              setBillsSubmode('csv');
+              switchTab('bills');
+            }}
           />
         )}
 
@@ -1185,6 +1279,8 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
               setPreset('custom');
               setEvKmPerYear(v);
             }}
+            habitLevel={habitLevel}
+            onChangeHabitLevel={setHabitLevel}
             savings={savings}
             totalSampleDays={pse12mProfile.totalSampleDays}
             onOpenEv={() => switchTab('ev')}
@@ -1253,8 +1349,11 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
             onImportBills={billsState.handleImportBills}
             onConfirmImport={billsState.handleConfirmImport}
             onCancelImport={billsState.handleCancelImport}
+            billsSubmode={billsSubmode}
+            onChangeBillsSubmode={setBillsSubmode}
             onOpenPlanner={() => switchTab('planner', { plannerSubview: 'audit' })}
             onOpenToday={() => switchTab('today')}
+            onTransferMeterToPvBess={handleTransferMeterToPvBess}
           />
         )}
 
@@ -1340,6 +1439,18 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
           </Link>
           <Link className="footer-link" href="/taryfa-dynamiczna-eon">
             E.ON
+          </Link>
+          <Link className="footer-link" href="/porownanie-taryf-dynamicznych">
+            Porównanie taryf dynamicznych
+          </Link>
+          <Link className="footer-link" href="/metodologia">
+            Metodologia
+          </Link>
+          <Link className="footer-link" href="/polityka-prywatnosci">
+            Polityka prywatności
+          </Link>
+          <Link className="footer-link" href="/regulamin">
+            Regulamin
           </Link>
         </nav>
         <strong>TaniPrąd.pl</strong> — niezależny kalkulator cen energii w

@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { IBM_Plex_Mono, IBM_Plex_Sans } from 'next/font/google';
 import { SITE_URL } from '@/lib/seo';
 import './globals.css';
@@ -19,6 +19,10 @@ const plexMono = IBM_Plex_Mono({
 
 const fontScaleInitScript = `try{var s=localStorage.getItem('taniprad_font_scale_v1');if(s==='large'){document.documentElement.classList.add('large-font');}else if(s==='xlarge'){document.documentElement.classList.add('xlarge-font');}var a=localStorage.getItem('taniprad_appliance_audit_v2');if(a&&a.indexOf('"completedWizard":true')!==-1){document.documentElement.dataset.auditSaved='1';}}catch(e){}`;
 
+export const viewport: Viewport = {
+  themeColor: '#0B2545',
+};
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: 'TaniPrąd.pl — Ceny prądu na żywo (PSE) i kalkulator oszczędności',
@@ -26,6 +30,7 @@ export const metadata: Metadata = {
     'Oficjalne godzinowe ceny prądu PSE (RCE) w Polsce na dziś i jutro. Kalkulator taryfy dynamicznej, magazynu energii i ładowania auta elektrycznego.',
   icons: {
     icon: '/logo.svg',
+    apple: '/apple-touch-icon.png',
   },
   manifest: '/manifest.json',
 };

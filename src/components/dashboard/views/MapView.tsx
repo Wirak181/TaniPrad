@@ -266,6 +266,15 @@ export function MapView({
               </div>
             </div>
 
+            <div className="accent-note info" style={{ marginTop: '1.25rem' }}>
+              <strong>Zanim zmienisz cokolwiek:</strong> operatora sieci (kabli
+              i licznika) nie można zmienić — jest przypisany do adresu. Możesz
+              natomiast bezpłatnie zmienić grupę taryfową (np. G11 na G12w) raz
+              na 12 miesięcy u swojego operatora albo zmienić sprzedawcę samej
+              energii. Zawsze sprawdzaj miesięczną opłatę handlową przed
+              podpisaniem umowy.
+            </div>
+
             <div className="operator-links-label">
               Dedykowane strony operatorów i kalkulatorów
             </div>
@@ -316,7 +325,7 @@ export function MapView({
         description="Wszystkie stawki na stronie uwzględniają teraz opłaty dystrybucyjne Twojego operatora."
         primaryLabel="Przejdź do cen prądu dziś"
         onPrimary={() => onNavigateTab('today')}
-        secondaryLabel="Sprawdź swoje sprzęty"
+        secondaryLabel="Sprawdź swoje urządzenia"
         onSecondary={() => onNavigateTab('planner')}
       />
 

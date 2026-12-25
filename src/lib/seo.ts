@@ -20,6 +20,7 @@ export function pageUrl(slug: string): string {
 /** Metadane strony: tytuł, opis, canonical, Open Graph i karta Twittera. */
 export function buildPageMetadata(page: SeoPageConfig): Metadata {
   const url = pageUrl(page.slug);
+  const ogImageUrl = `${SITE_URL}/opengraph-image`;
   return {
     title: page.title,
     description: page.description,
@@ -31,12 +32,101 @@ export function buildPageMetadata(page: SeoPageConfig): Metadata {
       siteName: 'TaniPrąd.pl',
       locale: 'pl_PL',
       type: 'website',
+      images: [
+        {
+          url: ogImageUrl,
+          width: 1200,
+          height: 630,
+          alt: 'TaniPrąd.pl — Ceny prądu PSE na żywo',
+        },
+      ],
     },
     twitter: {
-      card: 'summary',
+      card: 'summary_large_image',
       title: page.title,
       description: page.description,
+      images: [ogImageUrl],
     },
+  };
+}
+
+export interface StaticDocSeoConfig {
+  slug: string;
+  title: string;
+  description: string;
+  h1: string;
+}
+
+/** Metadane dla statycznych stron informacyjnych i prawnych. */
+export function buildStaticDocMetadata(config: StaticDocSeoConfig): Metadata {
+  const url = pageUrl(config.slug);
+  const ogImageUrl = `${SITE_URL}/opengraph-image`;
+  return {
+    title: config.title,
+    description: config.description,
+    alternates: { canonical: url },
+    openGraph: {
+      title: config.title,
+      description: config.description,
+      url,
+      siteName: 'TaniPrąd.pl',
+      locale: 'pl_PL',
+      type: 'website',
+      images: [
+        {
+          url: ogImageUrl,
+          width: 1200,
+          height: 630,
+          alt: 'TaniPrąd.pl — Ceny prądu PSE na żywo',
+        },
+      ],
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: config.title,
+      description: config.description,
+      images: [ogImageUrl],
+    },
+  };
+}
+
+/** Dane strukturalne JSON-LD dla statycznych stron informacyjnych i prawnych. */
+export function buildStaticDocJsonLd(
+  config: StaticDocSeoConfig,
+): Record<string, unknown> {
+  const url = pageUrl(config.slug);
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'WebSite',
+        '@id': `${SITE_URL}#website`,
+        url: SITE_URL,
+        name: 'TaniPrąd.pl',
+        inLanguage: 'pl-PL',
+      },
+      {
+        '@type': 'WebPage',
+        '@id': `${url}#webpage`,
+        url,
+        name: config.title,
+        description: config.description,
+        inLanguage: 'pl-PL',
+        isPartOf: { '@id': `${SITE_URL}#website` },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: 'Strona główna',
+            item: SITE_URL,
+          },
+          { '@type': 'ListItem', position: 2, name: config.h1, item: url },
+        ],
+      },
+    ],
   };
 }
 

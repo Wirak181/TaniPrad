@@ -49,7 +49,7 @@ interface AuditWizardProps {
   ) => void;
 }
 
-const STEP_LABELS = ['Twój dom', 'Twoje sprzęty', 'Największe koszty', 'Wynik'];
+const STEP_LABELS = ['Twój dom', 'Twoje sprzęty', 'Największe koszty'];
 const TIERS: readonly ApplianceAgeTier[] = ['new', 'mid', 'old'];
 
 export function AuditWizard({
@@ -75,6 +75,7 @@ export function AuditWizard({
     draft?.items ?? initialItems,
   );
   const [billText, setBillText] = useState(draft?.billText ?? initialTargetBill);
+  const [billPeriodMonths, setBillPeriodMonths] = useState<1 | 2>(1);
   const [billOpen, setBillOpen] = useState(
     () => (draft?.billText ?? initialTargetBill).trim() !== '',
   );
@@ -112,13 +113,21 @@ export function AuditWizard({
   );
 
   const enabledCount = draftItems.filter((i) => i.enabled).length;
-  const parsedWizardBill = Number(billText.replace(',', '.'));
+  const minWizardBill = 25 * billPeriodMonths;
+  const maxWizardBill = 5000 * billPeriodMonths;
+  const parsedWizardBillRaw = Number(billText.replace(',', '.'));
   const wizardBillError =
     billText.trim() !== '' &&
-    (!Number.isFinite(parsedWizardBill) ||
-      parsedWizardBill < 25 ||
-      parsedWizardBill > 5000)
-      ? 'Wpisz kwotę od 25 do 5 000 zł/mies.'
+    (!Number.isFinite(parsedWizardBillRaw) ||
+      parsedWizardBillRaw < minWizardBill ||
+      parsedWizardBillRaw > maxWizardBill)
+      ? `Wpisz kwotę od ${minWizardBill.toLocaleString('pl-PL')} do ${maxWizardBill.toLocaleString('pl-PL')} zł.`
+      : null;
+  const parsedWizardBillMonthly =
+    billText.trim() !== '' &&
+    !wizardBillError &&
+    Number.isFinite(parsedWizardBillRaw)
+      ? Math.round(parsedWizardBillRaw / billPeriodMonths)
       : null;
   const estMonthlyTotal = useMemo(() => {
     const annualKwh = draftItems.reduce((sum, item) => {
@@ -275,11 +284,11 @@ export function AuditWizard({
 
   return (
     <div ref={wizardTopRef} className="audit-wizard-ssr" style={{ scrollMarginTop: '5rem' }}>
-      {/* Pasek postępu 01 / 04 (Swiss Modernism) */}
+      {/* Pasek postępu 01 / 03 (Swiss Modernism) */}
       <div className="wizard-progress-wrap">
         <div className="wizard-progress-meta">
           <span className="wizard-progress-label">
-            0{step} / 04 · {STEP_LABELS[step - 1]}
+            0{step} / 03 · {STEP_LABELS[step - 1]}
           </span>
           {canCancel ? (
             <button type="button" className="text-link-btn" onClick={onCancel}>
@@ -297,7 +306,7 @@ export function AuditWizard({
           )}
         </div>
         <div className="wizard-progress-track" aria-hidden="true">
-          {[1, 2, 3, 4].map((idx) => (
+          {[1, 2, 3].map((idx) => (
             <div
               key={idx}
               className={`wizard-progress-seg ${
@@ -329,7 +338,7 @@ export function AuditWizard({
         {step === 1 && (
           <div>
             <h2 ref={headingRef} tabIndex={-1} className="wizard-step-heading">
-              Krótko o Twoim domu (30 s)
+              Krótko o Twoim domu (ok. 60 s)
             </h2>
             <p className="wizard-step-sub">
               Na tej podstawie od razu dobierzemy listę typowych sprzętów.
@@ -497,18 +506,42 @@ export function AuditWizard({
                 <ChevronDownIcon size={14} />
               </summary>
               <div className="wizard-bill-body">
-                <label htmlFor="wizard-bill" className="calc-inline-label">
-                  Twój miesięczny rachunek za prąd (opcjonalnie)
-                </label>
+                <div className="audit-bill-period-row">
+                  <label htmlFor="wizard-bill" className="calc-inline-label" style={{ marginBottom: 0 }}>
+                    {billPeriodMonths === 1
+                      ? 'Twój miesięczny rachunek (opcjonalnie)'
+                      : 'Kwota na fakturze za 2 mies. (opcjonalnie)'}
+                  </label>
+                  <div
+                    className="seg-group"
+                    role="group"
+                    aria-label="Okres faktury w ankiecie"
+                  >
+                    <button
+                      type="button"
+                      className={`seg-btn ${billPeriodMonths === 1 ? 'active' : ''}`}
+                      onClick={() => setBillPeriodMonths(1)}
+                    >
+                      za 1 mies.
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${billPeriodMonths === 2 ? 'active' : ''}`}
+                      onClick={() => setBillPeriodMonths(2)}
+                    >
+                      za 2 mies.
+                    </button>
+                  </div>
+                </div>
                 <div className="wizard-bill-input-row">
                   <input
                     id="wizard-bill"
                     className="bills-input tabular wizard-bill-input"
                     type="number"
                     inputMode="decimal"
-                    min="25"
-                    max="5000"
-                    placeholder="np. 320"
+                    min={minWizardBill}
+                    max={maxWizardBill}
+                    placeholder={billPeriodMonths === 1 ? 'np. 320' : 'np. 640'}
                     aria-invalid={Boolean(wizardBillError) || undefined}
                     value={billText}
                     onChange={(e) => {
@@ -522,15 +555,24 @@ export function AuditWizard({
                       type="button"
                       className="btn-ghost"
                       onClick={() => {
-                        const val = String(Math.round(billsAverageMonthlyPln));
+                        const val = String(
+                          Math.round(billsAverageMonthlyPln * billPeriodMonths),
+                        );
                         setBillText(val);
                         emitDraft({ billText: val }, true);
                       }}
                     >
-                      Wczytaj {Math.round(billsAverageMonthlyPln)} zł
+                      Wczytaj{' '}
+                      {Math.round(billsAverageMonthlyPln * billPeriodMonths)} zł
                     </button>
                   )}
                 </div>
+                {billPeriodMonths === 2 &&
+                  parsedWizardBillMonthly !== null && (
+                    <p className="today-bill-equiv tabular">
+                      = ok. {parsedWizardBillMonthly} zł/mies.
+                    </p>
+                  )}
                 {wizardBillError && (
                   <p className="field-error-note" role="alert">
                     {wizardBillError}
@@ -802,16 +844,16 @@ export function AuditWizard({
               Szacowany rachunek: <strong>ok. {Math.round(estMonthlyTotal).toLocaleString('pl-PL')} zł/mies.</strong>
             </span>
             <span>
-              {billText.trim() !== '' &&
-              !wizardBillError &&
-              Number.isFinite(parsedWizardBill) ? (
+              {parsedWizardBillMonthly !== null ? (
                 (() => {
-                  const diff = Math.round(estMonthlyTotal - parsedWizardBill);
+                  const diff = Math.round(
+                    estMonthlyTotal - parsedWizardBillMonthly,
+                  );
                   const diffNote =
                     Math.abs(diff) > 10
                       ? ` (${diff > 0 ? '+' : '−'}${Math.abs(diff)} zł różnicy)`
                       : ' (zgodne)';
-                  return `Twoja faktura: ${Math.round(parsedWizardBill)} zł/mies.${diffNote}`;
+                  return `Twoja faktura: ${parsedWizardBillMonthly} zł/mies.${diffNote}`;
                 })()
               ) : enabledCount === 0 ? (
                 'Zaznacz co najmniej 1 sprzęt'
@@ -855,7 +897,15 @@ export function AuditWizard({
               type="button"
               className="btn-primary"
               disabled={enabledCount === 0}
-              onClick={() => onComplete(survey, draftItems, billText)}
+              onClick={() =>
+                onComplete(
+                  survey,
+                  draftItems,
+                  parsedWizardBillMonthly !== null
+                    ? String(parsedWizardBillMonthly)
+                    : '',
+                )
+              }
             >
               Pokaż mój wynik
               <ArrowRightIcon size={14} />

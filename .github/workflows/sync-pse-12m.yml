@@ -1,0 +1,43 @@
+name: Sync PSE 12m profile
+
+on:
+  schedule:
+    - cron: '0 4 2 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync 12-month PSE profile
+        run: npm run sync-pse-12m
+
+      - name: Run tests
+        run: npm test
+
+      - name: Commit updated profile if changed
+        run: |
+          if git diff --quiet src/data/pse-12m-profile.json; then
+            echo "Brak zmian w pse-12m-profile.json"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/data/pse-12m-profile.json
+          git commit -m "chore: comiesięczna aktualizacja profilu 12m PSE"
+          git push origin HEAD:main

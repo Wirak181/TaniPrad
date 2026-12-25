@@ -50,7 +50,11 @@ export function ApplianceRow({
   }, [state.customAnnualKwh]);
 
   return (
-    <div className={`audit-row ${state.enabled ? '' : 'is-off'}`}>
+    <div
+      id={`audit-row-${spec.id}`}
+      className={`audit-row ${state.enabled ? '' : 'is-off'}`}
+      style={{ scrollMarginTop: '5.5rem' }}
+    >
       <div className="audit-row-main">
         <label className="audit-row-label">
           <input
@@ -123,7 +127,7 @@ export function ApplianceRow({
                 >
                   −
                 </button>
-                <span className="audit-stepper-val">{state.usage}</span>
+                <span className="audit-stepper-val tabular">{state.usage} {spec.unitLabel.split(' ')[0]}</span>
                 <button
                   type="button"
                   className="audit-stepper-btn"

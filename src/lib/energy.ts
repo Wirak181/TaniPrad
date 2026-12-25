@@ -157,6 +157,21 @@ export interface SavingsInput {
   avgEnergyBrutto: number;
   cheapEnergyBrutto: number;
   peakEnergyBrutto: number;
+  habitLevel?: HabitLevel;
+}
+
+export type HabitLevel = 'none' | 'moderate' | 'automated';
+
+/**
+ * Dokładny próg udziału taniej strefy (%), od którego G12/G12w wychodzi
+ * na zero względem stałej taryfy G11 dla wybranego operatora OSD.
+ */
+export function computeG12BreakEvenPct(operatorId: OperatorId): number {
+  const op = OPERATORS[operatorId] || OPERATORS.tauron;
+  const g11 = op.g11EnergyBrutto + op.distFeeBrutto;
+  const g12Off = 0.48 + op.distFeeBrutto * 0.62;
+  const g12Peak = 0.76 + op.distFeeBrutto * 1.15;
+  return Number((((g12Peak - g11) / (g12Peak - g12Off)) * 100).toFixed(1));
 }
 
 export interface SolarWindowStats {
@@ -178,7 +193,7 @@ export interface SavingsOutput {
   evCostPer100Km: number;
 }
 
-export type BillProfile = 'standard' | 'pv' | 'heat_ev';
+export type BillProfile = 'flat' | 'standard' | 'pv' | 'heat_ev';
 
 export type RecommendedTariff = 'G11' | 'G12' | 'G12w' | 'dynamic' | 'dynamic_bess';
 
@@ -192,6 +207,7 @@ export interface BillCheckInput {
   /** Gdy przekazany, szybki test używa dokładnie tego samego silnika co zakładka PV i Magazyn. */
   monthlyProfile?: MonthlyPseStats[];
   currentTariff?: BillTariffType;
+  habitLevel?: HabitLevel;
 }
 
 export interface BillCheckOutput {
@@ -207,6 +223,12 @@ export interface BillCheckOutput {
   recommendedTariff: Exclude<RecommendedTariff, 'dynamic_bess'>;
   g12wAnnualSavingsPln: number;
   dynamicAnnualSavingsPln: number;
+  estimatedG11AnnualPln?: number;
+  estimatedDynamicAnnualPln?: number;
+  breakEvenOffPeakPct?: number;
+  slipAnnualLossPln?: number;
+  dynamicPassiveLossPln?: number;
+  slipScenarioLabel?: string;
   verdictTitle: string;
   verdictNote: string;
 }
@@ -251,8 +273,12 @@ export interface SeasonalSavingsOutput {
   conservativeAnnualSavingsPln: number;
   baseAnnualSavingsPln: number;
   optimisticAnnualSavingsPln: number;
+  /** Różnica roczna (costG11 - costDynamicPassive) przy braku pilnowania godzin (może być ujemna!). */
+  noDisciplineAnnualSavingsPln: number;
   annualBessArbitrage: number;
   bessPaybackYears: number | null;
+  /** true, gdy zwrot z magazynu przekracza 10 lat (blisko okresu gwarancji ogniw/falownika). */
+  bessLongPaybackWarning: boolean;
   evCostPer100Km: number;
   monthlyBreakdown: MonthlySavingsPoint[];
 }
@@ -796,10 +822,14 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
   const monthly = Math.max(0, input.monthlyBillPln);
   const annualBillPln = Math.round(monthly * 12);
   const g11Rate = op.g11EnergyBrutto + op.distFeeBrutto;
+  const breakEvenOffPeakPct = computeG12BreakEvenPct(input.operatorId);
+  const g12OffRate = 0.48 + op.distFeeBrutto * 0.62;
+  const g12PeakRate = 0.76 + op.distFeeBrutto * 1.15;
 
   // Iteracyjny (zbieżny) szacunek kWh po odjęciu progowych opłat stałych URE 2026.
   const rate = Math.max(g11Rate, 0.1);
-  const assumedPhases: 1 | 3 = input.profile === 'standard' ? 1 : 3;
+  const assumedPhases: 1 | 3 =
+    input.profile === 'flat' || input.profile === 'standard' ? 1 : 3;
   let estimatedFixedMonthlyPln = estimateMonthlyFixedFeeBrutto(
     input.operatorId,
     Math.max(0, ((monthly - 25) * 12) / rate),
@@ -812,13 +842,43 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
     const nextFixed = estimateMonthlyFixedFeeBrutto(
       input.operatorId,
       estimatedKwh,
-      input.profile === 'standard' ? undefined : 3,
+      input.profile === 'flat' ? 1 : input.profile === 'standard' ? undefined : 3,
     );
     if (nextFixed === estimatedFixedMonthlyPln) break;
     estimatedFixedMonthlyPln = nextFixed;
   }
   const variableMonthlyPln = Math.max(0, monthly - estimatedFixedMonthlyPln);
   estimatedKwh = Math.round((variableMonthlyPln * 12) / rate);
+
+  const g12SlipLossPln = Math.max(
+    0,
+    Math.round(estimatedKwh * (0.3 * g12OffRate + 0.7 * g12PeakRate - g11Rate)),
+  );
+  let weightedAvg = input.rollingAvgBrutto;
+  let weightedPeak = input.rollingPeakBrutto;
+  if (Array.isArray(input.monthlyProfile) && input.monthlyProfile.length > 0) {
+    weightedAvg = 0;
+    weightedPeak = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const m = input.monthlyProfile[i] || input.monthlyProfile[input.monthlyProfile.length - 1];
+      const w = POLISH_LOAD_MONTHLY_WEIGHTS[i] ?? 1 / 12;
+      weightedAvg += Math.max(0, m.avgBrutto) * w;
+      weightedPeak += Math.max(0, m.peakBrutto) * w;
+    }
+  }
+  const passiveDynamicEnergy = 0.7 * weightedAvg + 0.3 * weightedPeak;
+  const dynamicPassiveLossPln = Math.max(
+    0,
+    Math.round(estimatedKwh * (passiveDynamicEnergy + op.distFeeBrutto + 0.105 - g11Rate)),
+  );
+  const g12SlipLabel =
+    g12SlipLossPln > 0
+      ? `Jeśli odpuścisz pilnowanie (np. 30% tanich godzin), G12/G12w wyjdzie ok. ${g12SlipLossPln.toLocaleString('pl-PL')} zł/rok drożej od G11.`
+      : `Przy tak niskim zużyciu różnica między G12/G12w a G11 jest minimalna, ale bez pilnowania godzin zmiana nie da oszczędności.`;
+  const dynSlipLabel =
+    dynamicPassiveLossPln > 0
+      ? `W taryfie dynamicznej bez automatyki (pasywny wieczorny pobór) ryzyko dopłaty to ok. ${dynamicPassiveLossPln.toLocaleString('pl-PL')} zł/rok więcej niż w G11.`
+      : `W taryfie dynamicznej bez automatyki wieczorne szczyty zimowe mogą znieść całą oszczędność względem G11.`;
 
   // Ścieżka spójna z zakładką PV i Magazyn (wspólny silnik calculateSeasonalSavings).
   if (Array.isArray(input.monthlyProfile) && input.monthlyProfile.length > 0) {
@@ -847,6 +907,7 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
         bessKwh: 0,
         bessCostPln: 0,
         evKmPerYear,
+        habitLevel: input.habitLevel,
       },
       input.monthlyProfile,
     );
@@ -922,6 +983,14 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
           recommendedTariff: currentTariff,
           g12wAnnualSavingsPln,
           dynamicAnnualSavingsPln,
+          estimatedG11AnnualPln: seasonal.costG11,
+          estimatedDynamicAnnualPln: seasonal.costDynamicNoBess,
+          breakEvenOffPeakPct,
+          slipAnnualLossPln:
+            currentTariff === 'dynamic' ? dynamicPassiveLossPln : g12SlipLossPln,
+          dynamicPassiveLossPln,
+          slipScenarioLabel:
+            currentTariff === 'dynamic' ? dynSlipLabel : g12SlipLabel,
           verdictTitle:
             cheapest.id === currentTariff
               ? `Masz już najkorzystniejszą taryfę (${currentName})`
@@ -946,6 +1015,14 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
         recommendedTariff: cheapest.id,
         g12wAnnualSavingsPln,
         dynamicAnnualSavingsPln,
+        estimatedG11AnnualPln: seasonal.costG11,
+        estimatedDynamicAnnualPln: seasonal.costDynamicNoBess,
+        breakEvenOffPeakPct,
+        slipAnnualLossPln:
+          cheapest.id === 'dynamic' ? dynamicPassiveLossPln : g12SlipLossPln,
+        dynamicPassiveLossPln,
+        slipScenarioLabel:
+          cheapest.id === 'dynamic' ? dynSlipLabel : g12SlipLabel,
         verdictTitle: `Przejście z ${tariffLabels[currentTariff]} na ${cheapestName}: ok. +${savingsVsCurrent.toLocaleString('pl-PL')} zł/rok`,
         verdictNote: `Na podstawie ${input.monthlyProfile.length} mies. danych PSE ${cheapestName} wypada taniej niż obecna taryfa ${tariffLabels[currentTariff]} dla tego profilu zużycia.`,
       };
@@ -988,8 +1065,20 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
         recommendedTariff: 'G11',
         g12wAnnualSavingsPln,
         dynamicAnnualSavingsPln,
-        verdictTitle: `Przy rachunku ${monthly} zł/mies. zostań przy taryfie G11`,
-        verdictNote: `W tym ok. ${estimatedFixedMonthlyPln.toFixed(0)} zł/mies. to opłaty stałe niezależne od godziny. Przy zużyciu ~${estimatedKwh.toLocaleString('pl-PL')} kWh/rok różnica względem G12/G12w i dynamicznej jest zbyt mała, by opłacała się zmiana umowy.`,
+        estimatedG11AnnualPln: seasonal.costG11,
+        estimatedDynamicAnnualPln: seasonal.costDynamicNoBess,
+        breakEvenOffPeakPct,
+        slipAnnualLossPln: g12SlipLossPln,
+        dynamicPassiveLossPln,
+        slipScenarioLabel: g12SlipLabel,
+        verdictTitle:
+          input.habitLevel === 'none'
+            ? 'Bez pilnowania godzin zostań przy taryfie G11'
+            : `Przy rachunku ${monthly} zł/mies. zostań przy taryfie G11`,
+        verdictNote:
+          input.habitLevel === 'none'
+            ? `W G12/G12w każda kWh w drogiej strefie kosztuje ok. +20 gr więcej niż w G11, a taryfa dynamiczna zimą osiąga szczyty powyżej 1,80 zł/kWh brutto. Bez pilnowania godzin G11 jest najbezpieczniejsza.`
+            : `W tym ok. ${estimatedFixedMonthlyPln.toFixed(0)} zł/mies. to opłaty stałe niezależne od godziny. Przy zużyciu ~${estimatedKwh.toLocaleString('pl-PL')} kWh/rok różnica względem G12/G12w i dynamicznej jest zbyt mała, by opłacała się zmiana umowy.`,
       };
     }
 
@@ -1034,6 +1123,14 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
       recommendedTariff,
       g12wAnnualSavingsPln,
       dynamicAnnualSavingsPln,
+      estimatedG11AnnualPln: seasonal.costG11,
+      estimatedDynamicAnnualPln: seasonal.costDynamicNoBess,
+      breakEvenOffPeakPct,
+      slipAnnualLossPln:
+        recommendedTariff === 'dynamic' ? dynamicPassiveLossPln : g12SlipLossPln,
+      dynamicPassiveLossPln,
+      slipScenarioLabel:
+        recommendedTariff === 'dynamic' ? dynSlipLabel : g12SlipLabel,
       verdictTitle,
       verdictNote,
     };
@@ -1059,7 +1156,10 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
     maxPct = 0.24;
   }
 
-  const worthSwitching = !(input.profile === 'standard' && estimatedKwh < 1500);
+  const worthSwitching = !(
+    (input.profile === 'flat' || input.profile === 'standard') &&
+    estimatedKwh < 1500
+  );
   const effectivePct = worthSwitching
     ? Math.min(maxPct, Math.max(minPct, basePct * spreadFactor))
     : 0.04;
@@ -1304,27 +1404,60 @@ export function calculateSeasonalSavings(
   );
   const fixedAnnualPln = Math.round(fixedMonthly * 12);
 
+  const habit = input.habitLevel ?? 'moderate';
+
   // Taryfa G12 (bez weekendów: tylko noce i 13:00–15:00)
-  const g12OffPeakShare = input.evKmPerYear > 0 ? 0.52 : 0.38;
+  const g12OffPeakShare =
+    habit === 'none'
+      ? 0.28
+      : habit === 'automated'
+        ? input.evKmPerYear > 0
+          ? 0.62
+          : 0.52
+        : input.evKmPerYear > 0
+          ? 0.52
+          : 0.38;
   const g12OffPeakRate = 0.48 + distFee * 0.62;
   const g12PeakRate = 0.76 + distFee * 1.15;
   const g12BlendedRate =
     g12OffPeakShare * g12OffPeakRate + (1 - g12OffPeakShare) * g12PeakRate;
 
   // Taryfa G12w (noce, 13:00–15:00, weekendy i polskie święta ustawowe)
-  const g12wOffPeakShare = input.evKmPerYear > 0 ? 0.68 : 0.55;
+  const g12wOffPeakShare =
+    habit === 'none'
+      ? 0.42
+      : habit === 'automated'
+        ? input.evKmPerYear > 0
+          ? 0.76
+          : 0.68
+        : input.evKmPerYear > 0
+          ? 0.68
+          : 0.55;
   const g12wBlendedRate =
     g12wOffPeakShare * g12OffPeakRate + (1 - g12wOffPeakShare) * g12PeakRate;
 
   // Realistyczny udział świadomego przesunięcia zużycia domu w taryfie dynamicznej bez BESS
   const dynShiftShare =
-    input.evKmPerYear > 0 ? 0.3 : input.pvKwp > 0 ? 0.22 : 0.16;
+    habit === 'none'
+      ? 0
+      : habit === 'automated'
+        ? input.evKmPerYear > 0
+          ? 0.45
+          : input.pvKwp > 0
+            ? 0.38
+            : 0.32
+        : input.evKmPerYear > 0
+          ? 0.3
+          : input.pvKwp > 0
+            ? 0.22
+            : 0.16;
 
   let totalG11 = 0;
   let totalG12 = 0;
   let totalG12w = 0;
   let totalDynNoBess = 0;
   let totalDynWithBess = 0;
+  let totalDynPassive = 0;
   let totalBessGain = 0;
   let weightedEvCheapSum = 0;
 
@@ -1362,7 +1495,9 @@ export function calculateSeasonalSavings(
     );
 
     const mHouseDynEnergy =
-      (1 - dynShiftShare) * mAvgBuy + dynShiftShare * mCheapBuy;
+      habit === 'none'
+        ? 0.7 * mAvgBuy + 0.3 * mPeakBuy
+        : (1 - dynShiftShare) * mAvgBuy + dynShiftShare * mCheapBuy;
     const mDynNoBess = Math.max(
       0,
       mImportNoBess * (1 - mEvShare) * (mHouseDynEnergy + dynMargin + distFee) +
@@ -1386,12 +1521,20 @@ export function calculateSeasonalSavings(
     const mBessGain = mShiftedKwh * mArbPerKwh + mPvBessGain;
 
     const mDynWithBess = Math.max(0, mDynNoBess - mBessGain);
+    const mPassiveDynEnergy = 0.7 * mAvgBuy + 0.3 * mPeakBuy;
+    const mDynPassive = Math.max(
+      0,
+      mImportNoBess * (mPassiveDynEnergy + 0.105 + distFee) -
+        mExportNoBess * mSellNetto -
+        mBessGain,
+    );
 
     totalG11 += mG11;
     totalG12 += mG12;
     totalG12w += mG12w;
     totalDynNoBess += mDynNoBess;
     totalDynWithBess += mDynWithBess;
+    totalDynPassive += mDynPassive;
     totalBessGain += mBessGain;
 
     monthlyBreakdown.push({
@@ -1442,6 +1585,9 @@ export function calculateSeasonalSavings(
     input.bessKwh > 0 && totalBessGain > 50
       ? Number((input.bessCostPln / totalBessGain).toFixed(1))
       : null;
+  const bessLongPaybackWarning =
+    bessPaybackYears !== null && bessPaybackYears > 10;
+  const noDisciplineAnnualSavingsPln = Math.round(totalG11 - totalDynPassive);
 
   const avgEvCheap = weightedEvCheapSum / 12;
   const evCostPer100Km = Number(
@@ -1461,8 +1607,10 @@ export function calculateSeasonalSavings(
     conservativeAnnualSavingsPln,
     baseAnnualSavingsPln,
     optimisticAnnualSavingsPln,
+    noDisciplineAnnualSavingsPln,
     annualBessArbitrage: Math.round(totalBessGain),
     bessPaybackYears,
+    bessLongPaybackWarning,
     evCostPer100Km,
     monthlyBreakdown,
   };

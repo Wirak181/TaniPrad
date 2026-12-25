@@ -6,12 +6,14 @@ import type {
   BillCheckOutput,
   BillProfile,
   BillTariffType,
+  HabitLevel,
   OperatorInfo,
   PriceWindow,
 } from '@/lib/energy';
 import type { LivePseBundle } from '@/lib/pse';
 import type { SeoPageConfig } from '@/lib/seo';
 import { ArrowRightIcon } from '../../Icons';
+import { DynamicOffersComparison } from '../DynamicOffersComparison';
 import { FaqSection } from '../FaqSection';
 import { LiveClockBadge } from '../LiveClockBadge';
 import { NextStepBar } from '../NextStepBar';
@@ -55,11 +57,14 @@ interface TodayViewProps {
   onChangeBillProfile: (p: BillProfile) => void;
   currentTariff: BillTariffType;
   onChangeCurrentTariff: (t: BillTariffType) => void;
+  habitLevel: HabitLevel;
+  onChangeHabitLevel: (h: HabitLevel) => void;
   billCheck: BillCheckOutput;
   totalSampleDays: number;
   onOpenCompare: () => void;
   onOpenPlanner: () => void;
   onOpenBills: () => void;
+  onOpenBillsCsv: () => void;
   undoBanner?: ReactNode;
 }
 
@@ -100,11 +105,14 @@ export function TodayView({
   onChangeBillProfile,
   currentTariff,
   onChangeCurrentTariff,
+  habitLevel,
+  onChangeHabitLevel,
   billCheck,
   totalSampleDays,
   onOpenCompare,
   onOpenPlanner,
   onOpenBills,
+  onOpenBillsCsv,
   undoBanner,
 }: TodayViewProps) {
   const [billPeriodMonths, setBillPeriodMonths] = useState<1 | 2>(1);
@@ -153,11 +161,11 @@ export function TodayView({
 
   const verdictSentence =
     statusTier === 'cheap'
-      ? 'Teraz jest tanio — dobry moment na pralkę, zmywarkę i piekarnik.'
+      ? 'Teraz jest tanio — dobry moment na pralkę, zmywarkę i piekarnik (dotyczy taryfy dynamicznej i PV; w stałej G11 godzina nie zmienia ceny).'
       : statusTier === 'high'
-        ? 'Teraz jest drogo — odłóż pralkę, suszarkę i piekarnik.'
+        ? 'Teraz jest drogo — w taryfie dynamicznej odłóż pralkę, suszarkę i piekarnik (w stałej G11 godzina nie zmienia ceny).'
         : statusTier === 'mid'
-          ? 'Cena zbliżona do średniej dnia — bez pośpiechu ze sprzętami.'
+          ? 'Cena zbliżona do średniej dnia — bez pośpiechu ze sprzętami (w stałej G11 godzina nie zmienia ceny).'
           : 'Brak aktualnych danych godzinowych z PSE.';
 
   const cheapWindowDisplay = dayBest3h
@@ -416,50 +424,96 @@ export function TodayView({
               )}
             </div>
 
-            <div className="calc-inline-row">
-              <div>
-                <span className="calc-inline-label">Profil domu</span>
-                <div className="seg-group" role="group" aria-label="Profil domu">
-                  <button
-                    type="button"
-                    className={`seg-btn ${billProfile === 'standard' ? 'active' : ''}`}
-                    onClick={() => onChangeBillProfile('standard')}
-                  >
-                    Zwykły dom
-                  </button>
-                  <button
-                    type="button"
-                    className={`seg-btn ${billProfile === 'pv' ? 'active' : ''}`}
-                    onClick={() => onChangeBillProfile('pv')}
-                  >
-                    Dom z PV
-                  </button>
-                  <button
-                    type="button"
-                    className={`seg-btn ${billProfile === 'heat_ev' ? 'active' : ''}`}
-                    onClick={() => onChangeBillProfile('heat_ev')}
-                  >
-                    Pompa / auto
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="today-tariff-select" className="calc-inline-label">
-                  Obecna taryfa
-                </label>
-                <select
-                  id="today-tariff-select"
-                  value={currentTariff}
-                  onChange={(e) =>
-                    onChangeCurrentTariff(e.target.value as BillTariffType)
-                  }
+            <div className="calc-field-row">
+              <span className="calc-inline-label">Rodzaj lokalu</span>
+              <div
+                className="seg-group seg-group-4"
+                role="group"
+                aria-label="Rodzaj lokalu"
+              >
+                <button
+                  type="button"
+                  className={`seg-btn ${billProfile === 'flat' ? 'active' : ''}`}
+                  onClick={() => onChangeBillProfile('flat')}
                 >
-                  <option value="G11">G11 (stała cena całą dobę)</option>
-                  <option value="G12">G12 (taniej w nocy i 13–15)</option>
-                  <option value="G12w">G12w (taniej w nocy i weekendy)</option>
-                  <option value="dynamic">Dynamiczna (ceny co godzinę)</option>
-                </select>
+                  Mieszkanie
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${billProfile === 'standard' ? 'active' : ''}`}
+                  onClick={() => onChangeBillProfile('standard')}
+                >
+                  Dom
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${billProfile === 'pv' ? 'active' : ''}`}
+                  onClick={() => onChangeBillProfile('pv')}
+                >
+                  Dom z PV
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${billProfile === 'heat_ev' ? 'active' : ''}`}
+                  onClick={() => onChangeBillProfile('heat_ev')}
+                >
+                  Pompa / auto
+                </button>
+              </div>
+            </div>
+
+            <div className="calc-field-row">
+              <label htmlFor="today-tariff-select" className="calc-inline-label">
+                Obecna taryfa
+              </label>
+              <select
+                id="today-tariff-select"
+                value={currentTariff}
+                onChange={(e) =>
+                  onChangeCurrentTariff(e.target.value as BillTariffType)
+                }
+              >
+                <option value="G11">G11 — stała cena całą dobę</option>
+                <option value="G12">G12 — taniej w nocy i 13–15</option>
+                <option value="G12w">
+                  G12w — taniej w nocy, 13–15 i w weekendy
+                </option>
+                <option value="dynamic">
+                  Dynamiczna — ceny co godzinę
+                </option>
+              </select>
+            </div>
+
+            <div className="habit-field">
+              <span className="calc-inline-label">
+                Jak bardzo będziesz pilnować godzin?
+              </span>
+              <div
+                className="seg-group"
+                role="group"
+                aria-label="Dyscyplina korzystania z tańszych godzin"
+              >
+                <button
+                  type="button"
+                  className={`seg-btn ${habitLevel === 'none' ? 'active' : ''}`}
+                  onClick={() => onChangeHabitLevel('none')}
+                >
+                  Nie pilnuję
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${habitLevel === 'moderate' ? 'active' : ''}`}
+                  onClick={() => onChangeHabitLevel('moderate')}
+                >
+                  Weekendy i timer
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${habitLevel === 'automated' ? 'active' : ''}`}
+                  onClick={() => onChangeHabitLevel('automated')}
+                >
+                  Automatyka / EV
+                </button>
               </div>
             </div>
 
@@ -520,6 +574,38 @@ export function TodayView({
                   </>
                 )}
               </p>
+
+              {billCheck.slipScenarioLabel && (
+                <div className="risk-stress-row">
+                  <div className="risk-stress-head">
+                    <span className="risk-stress-title">
+                      A co jeśli odpuścisz pilnowanie godzin?
+                    </span>
+                    {billCheck.breakEvenOffPeakPct !== undefined && (
+                      <span className="tabular">
+                        Próg zera G12/G12w:{' '}
+                        {billCheck.breakEvenOffPeakPct
+                          .toFixed(1)
+                          .replace('.', ',')}
+                        % tanich godz.
+                      </span>
+                    )}
+                  </div>
+                  <div className="tabular">
+                    {billCheck.slipScenarioLabel}
+                  </div>
+                  <div className="risk-stress-foot">
+                    <button
+                      type="button"
+                      className="text-link-btn"
+                      onClick={onOpenBillsCsv}
+                    >
+                      Sprawdź swój realny nawyk na CSV z licznika
+                      <ArrowRightIcon size={13} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -548,15 +634,36 @@ export function TodayView({
                 Przy najmie zmiana taryfy lub wymiana licznika wymaga zgody
                 właściciela albo przepisania umowy na Ciebie.
               </div>
+              <div className="qualify-item">
+                <span className="qualify-num">04</span>
+                <strong>Ryzyko straty przy braku dyscypliny</strong>
+                W G12/G12w każda kWh w drogiej strefie kosztuje ok. +20 gr
+                więcej niż w G11, a taryfa dynamiczna zimą osiąga wysokie
+                szczyty wieczorne. Jeśli nie masz pewności, że utrzymasz
+                nawyk przez cały rok — zostań przy G11.
+              </div>
             </div>
           </div>
         </div>
       </section>
 
+      <DynamicOffersComparison
+        annualGridKwh={Math.max(500, billCheck.estimatedKwh)}
+        operatorId={operator.id}
+        operatorName={operator.name}
+        scope="local"
+        title={`Opcje taryfy dynamicznej w sieci ${operator.name}`}
+        baselineDynamicAnnualPln={billCheck.estimatedDynamicAnnualPln}
+        baselineG11AnnualPln={billCheck.estimatedG11AnnualPln}
+        collapsible={true}
+        defaultExpanded={false}
+        showDedicatedPageLink={true}
+      />
+
       <NextStepBar
         title="Nie wiesz, które sprzęty nabijają Twój rachunek?"
         description="Krótka, 3-krokowa ankieta rozbije rachunek na urządzenia i podpowie, kiedy je włączać."
-        primaryLabel="Sprawdź swoje sprzęty (60 s)"
+        primaryLabel="Sprawdź swoje urządzenia (60 s)"
         onPrimary={onOpenPlanner}
         secondaryLabel="Wpisz swoje faktury"
         onSecondary={onOpenBills}

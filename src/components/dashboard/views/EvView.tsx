@@ -162,9 +162,14 @@ export function EvView({
                 wyznaczyć jedno ciągłe okno.
               </div>
             ) : evWindow ? (
-              <div className="verdict-strip is-save">
+              <div
+                className={`verdict-strip ${evSession.savingVsG11Pln > 0 ? 'is-save' : ''}`}
+              >
                 <div className="verdict-strip-kicker">
-                  <span className="status-sq cheap" aria-hidden="true" />
+                  <span
+                    className={`status-sq ${evSession.savingVsG11Pln > 0 ? 'cheap' : 'neutral'}`}
+                    aria-hidden="true"
+                  />
                   Najlepsze ciągłe okno ({evSession.hoursNeeded} h ładowania)
                 </div>
                 <div className="kpi-value" style={{ marginTop: '0.5rem' }}>
@@ -220,6 +225,14 @@ export function EvView({
                     </>
                   ) : null}
                 </div>
+
+                <p className="verdict-strip-note">
+                  Wyznaczone godziny dotyczą taryfy dynamicznej (w G11 cena jest
+                  stała całą dobę; w G12/G12w stałe tanie okna to 22:00–06:00,
+                  13:00–15:00 i weekendy). Tanie ładowanie auta w nocy nie
+                  gwarantuje zysku dla całego domu, jeśli reszta domu zużywa
+                  dużo prądu w zimowych szczytach wieczornych (17:00–21:00).
+                </p>
               </div>
             ) : (
               <div className="accent-note">

@@ -145,3 +145,72 @@ test('Kontrakt UX (Etapy A–D): NextStepBar, stabilne popovery i bezpieczne pot
   assert.ok(bills.includes('inline-confirm-bar'));
   assert.ok(bills.includes('UndoIcon'));
 });
+
+test('Faza 0: ikony PWA, apple-touch-icon, Open Graph, strony błędów i dokumenty prawne', () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'public', 'manifest.json'), 'utf8'),
+  );
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length > 0);
+  for (const icon of manifest.icons) {
+    const filePath = path.join(rootDir, 'public', icon.src.replace(/^\/+/, ''));
+    assert.ok(fs.existsSync(filePath), `Brak ikony z manifest.json: ${icon.src}`);
+    assert.ok(fs.statSync(filePath).size > 0, `Pusty plik ikony: ${icon.src}`);
+  }
+  const appleIcon = path.join(rootDir, 'public', 'apple-touch-icon.png');
+  assert.ok(fs.existsSync(appleIcon), 'Brak public/apple-touch-icon.png');
+  assert.ok(fs.statSync(appleIcon).size > 0);
+
+  for (const rel of [
+    'src/app/opengraph-image.tsx',
+    'src/app/not-found.tsx',
+    'src/app/error.tsx',
+    '.github/workflows/ci.yml',
+    '.github/workflows/sync-pse-12m.yml',
+  ]) {
+    assert.ok(fs.existsSync(path.join(rootDir, rel)), `Brak pliku: ${rel}`);
+  }
+
+  const sitemap = fs.readFileSync(
+    path.join(rootDir, 'src', 'app', 'sitemap.ts'),
+    'utf8',
+  );
+  for (const slug of [
+    'metodologia',
+    'polityka-prywatnosci',
+    'regulamin',
+    'porownanie-taryf-dynamicznych',
+  ]) {
+    const pagePath = path.join(rootDir, 'src', 'app', slug, 'page.tsx');
+    assert.ok(fs.existsSync(pagePath), `Brak strony /${slug}`);
+    const pageContent = fs.readFileSync(pagePath, 'utf8');
+    assert.ok(pageContent.includes('metadata'), `Brak metadata w /${slug}`);
+    assert.ok(
+      pageContent.includes('application/ld+json'),
+      `Brak JSON-LD w /${slug}`,
+    );
+    assert.ok(sitemap.includes(`'${slug}'`), `Brak /${slug} w sitemap.ts`);
+  }
+});
+
+test('Import CSV z licznika OSD: MeterCsvPanel i integracja w BillsView', () => {
+  const panelPath = path.join(
+    rootDir,
+    'src',
+    'components',
+    'dashboard',
+    'views',
+    'MeterCsvPanel.tsx',
+  );
+  assert.ok(fs.existsSync(panelPath), 'Brak MeterCsvPanel.tsx');
+  const panel = fs.readFileSync(panelPath, 'utf8');
+  assert.ok(panel.includes('parseMeterCsv'));
+  assert.ok(panel.includes('UndoIcon'));
+  assert.ok(panel.includes('METER_PROFILE_STORAGE_KEY'));
+
+  const billsView = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'dashboard', 'views', 'BillsView.tsx'),
+    'utf8',
+  );
+  assert.ok(billsView.includes('MeterCsvPanel'));
+  assert.ok(billsView.includes('onTransferMeterToPvBess'));
+});
