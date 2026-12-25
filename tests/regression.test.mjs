@@ -3,16 +3,30 @@ import assert from 'node:assert/strict';
 
 import {
   aggregateQuarterHoursToHourly,
+  analyzeUserBills,
+  calculateEvSession,
+  calculateSeasonalSavings,
   detectOperatorByZip,
+  estimateBillCheck,
+  estimateMonthlyFixedFeeBrutto,
   findBestNightWindow,
   findBestWindow,
   findBestWindowInRange,
   findWorstWindow,
   getPriceStatusTier,
+  isBorderlineZip,
   isG12wOffPeakDay,
   isPolishPublicHoliday,
   parseQuarterHours,
 } from '../src/lib/energy.ts';
+import {
+  HOME_SEO,
+  SEO_ROUTES,
+  TAB_TO_PATH,
+  buildPageJsonLd,
+  resolveTabFromLocation,
+} from '../src/lib/seo.ts';
+import fs from 'node:fs';
 
 // Uwaga: polandDateString z src/lib/pse.ts nie jest tu testowana — pse.ts ma
 // extensionless import ('./energy'), na którym goły Node pada przy imporcie.
@@ -315,11 +329,254 @@ test('Regresja: detectOperatorByZip wymaga pełnego kodu pocztowego', () => {
   assert.equal(detectOperatorByZip(''), null);
   assert.equal(detectOperatorByZip('abc'), null);
 
-  // Pełny kod XX-XXX i 5 cyfr działają
+  // Pełny kod XX-XXX i 5 cyfr działają (w tym wyjątki 3- i 2-cyfrowe OSD)
   assert.equal(detectOperatorByZip('00-120'), 'eon');
   assert.equal(detectOperatorByZip('00120'), 'eon');
   assert.equal(detectOperatorByZip('30-001'), 'tauron');
+  assert.equal(detectOperatorByZip('35-001'), 'pge'); // Rzeszów (Podkarpacie)
+  assert.equal(detectOperatorByZip('37-200'), 'pge');
+  assert.equal(detectOperatorByZip('10-100'), 'energa'); // Olsztyn (Warmia i Mazury)
+  assert.equal(detectOperatorByZip('14-200'), 'energa');
+  assert.equal(detectOperatorByZip('85-001'), 'enea'); // Bydgoszcz
+  assert.equal(detectOperatorByZip('86-100'), 'enea');
+  assert.equal(detectOperatorByZip('87-100'), 'energa'); // Toruń
+  assert.equal(detectOperatorByZip('62-800'), 'energa'); // Kalisz
+  assert.equal(detectOperatorByZip('09-400'), 'energa'); // Płock
+  assert.equal(detectOperatorByZip('78-400'), 'enea'); // Szczecinek
+  assert.equal(detectOperatorByZip('89-600'), 'energa'); // Chojnice
   assert.equal(detectOperatorByZip('60-001'), 'enea');
   assert.equal(detectOperatorByZip('80-210'), 'energa');
   assert.equal(detectOperatorByZip('20-001'), 'pge');
+
+  // Strefy graniczne
+  assert.equal(isBorderlineZip('05-800'), true);
+  assert.equal(isBorderlineZip('89-600'), true);
+  assert.equal(isBorderlineZip('30-001'), false);
+});
+
+test('Regresja: estimateMonthlyFixedFeeBrutto rośnie progowo wg opłaty mocowej URE 2026 (1-f vs 3-f)', () => {
+  const f1 = estimateMonthlyFixedFeeBrutto('tauron', 400);
+  const f2 = estimateMonthlyFixedFeeBrutto('tauron', 1000);
+  const f3 = estimateMonthlyFixedFeeBrutto('tauron', 2200);
+  const f4 = estimateMonthlyFixedFeeBrutto('tauron', 4500);
+  assert.ok(f1 < f2 && f2 < f3 && f3 < f4);
+  assert.equal(f1, 18.78);
+  assert.equal(f2, 26.18);
+  assert.equal(f3, 34.63);
+  assert.equal(f4, 49.58);
+  // Jawne rozróżnienie przyłącza 1-fazowego od 3-fazowego
+  assert.equal(estimateMonthlyFixedFeeBrutto('tauron', 1000, 1), 26.18);
+  assert.equal(estimateMonthlyFixedFeeBrutto('tauron', 1000, 3), 32.68);
+});
+
+test('Regresja: analyzeUserBills obsługuje faktury 2/6-miesięczne i eliminuje fałszywy alarm G11', () => {
+  // Dwie faktury dwumiesięczne = 4 miesiące danych -> skala ×3 (nie ×6!)
+  const resBi = analyzeUserBills(
+    [
+      { id: '1', period: '2026-08', kwh: 400, amountPln: 500, tariff: 'G11', monthsCount: 2 },
+      { id: '2', period: '2026-10', kwh: 440, amountPln: 540, tariff: 'G11', monthsCount: 2 },
+    ],
+    'tauron',
+  );
+  assert.equal(resBi.totalMonths, 4);
+  assert.equal(resBi.projectedAnnualKwh, 2520);
+  assert.equal(resBi.projectedAnnualPln, 3120);
+  assert.equal(resBi.trendPct, 10);
+
+  // Zwykły użytkownik G11 z opłatami stałymi (1 270 kWh/rok, PGE: stałe ~37 zł/mies.)
+  const fixed = estimateMonthlyFixedFeeBrutto('pge', 1270);
+  const variable = (1270 / 12) * 1.07;
+  const g11 = analyzeUserBills(
+    [{ id: '1', period: '2026-11', kwh: 1270 / 12, amountPln: fixed + variable, tariff: 'G11' }],
+    'pge',
+  );
+  assert.ok(Math.abs(g11.diffVsEffectiveReferencePct) <= 5);
+});
+
+test('Regresja: estimateBillCheck i calculateSeasonalSavings używają jednego silnika i są spójne', () => {
+  const profile = JSON.parse(
+    fs.readFileSync(new URL('../src/data/pse-12m-profile.json', import.meta.url), 'utf8'),
+  );
+  assert.ok(profile.totalSampleDays >= 300, `Oczekiwano pełnego profilu 12 mies., jest ${profile.totalSampleDays} dni`);
+
+  const check = estimateBillCheck({
+    monthlyBillPln: 350,
+    profile: 'standard',
+    operatorId: 'tauron',
+    rollingAvgBrutto: 0.75,
+    rollingCheapBrutto: 0.4,
+    rollingPeakBrutto: 1.2,
+    monthlyProfile: profile.months,
+  });
+  const seasonal = calculateSeasonalSavings(
+    {
+      operatorId: 'tauron',
+      houseKwh: check.estimatedKwh,
+      pvKwp: 0,
+      bessKwh: 0,
+      bessCostPln: 0,
+      evKmPerYear: 0,
+    },
+    profile.months,
+  );
+  assert.equal(check.g12wAnnualSavingsPln, seasonal.costG11 - seasonal.costG12w);
+  assert.equal(check.dynamicAnnualSavingsPln, seasonal.costG11 - seasonal.costDynamicNoBess);
+  assert.equal(check.recommendedTariff, seasonal.recommendedTariff);
+});
+
+test('Regresja: buildPageJsonLd zawiera FAQPage wyłącznie na stronach z widocznym FAQ', () => {
+  const homeGraph = buildPageJsonLd(HOME_SEO)['@graph'];
+  assert.ok(homeGraph.some((n) => n['@type'] === 'FAQPage'));
+
+  const billsGraph = buildPageJsonLd(SEO_ROUTES['moje-rachunki'])['@graph'];
+  assert.equal(billsGraph.some((n) => n['@type'] === 'FAQPage'), false);
+
+  const evGraph = buildPageJsonLd(SEO_ROUTES['ladowanie-auta-elektrycznego'])['@graph'];
+  assert.equal(evGraph.some((n) => n['@type'] === 'FAQPage'), false);
+
+  const tauronGraph = buildPageJsonLd(SEO_ROUTES['taryfa-dynamiczna-tauron'])['@graph'];
+  assert.ok(tauronGraph.some((n) => n['@type'] === 'FAQPage'));
+
+  const auditGraph = buildPageJsonLd(SEO_ROUTES['kalkulator-zuzycia-pradu'])['@graph'];
+  assert.ok(auditGraph.some((n) => n['@type'] === 'FAQPage'));
+});
+
+test('Regresja: findBestWindow dla najtańszych godzin 21–24 zwraca start=21, end=0', () => {
+  const hourly = fullDay((h) => (h >= 21 ? 0.1 : 0.8));
+  const win = findBestWindow(hourly, 3);
+  assert.equal(win.start, 21);
+  assert.equal(win.end, 0);
+});
+
+test('Regresja: resolveTabFromLocation synchronizuje URL ze wszystkimi 6 zakładkami', () => {
+  assert.equal(resolveTabFromLocation('/', '', 'planner'), 'today');
+  assert.equal(resolveTabFromLocation('/', '?widok=operatorzy', 'today'), 'map');
+  assert.equal(resolveTabFromLocation(TAB_TO_PATH.planner, '', 'today'), 'planner');
+  assert.equal(resolveTabFromLocation(TAB_TO_PATH.bess_pv, '', 'today'), 'bess_pv');
+  assert.equal(resolveTabFromLocation(TAB_TO_PATH.ev, '', 'today'), 'ev');
+  assert.equal(resolveTabFromLocation(TAB_TO_PATH.bills, '', 'today'), 'bills');
+  assert.equal(resolveTabFromLocation('/taryfa-dynamiczna-pge', '', 'planner'), 'today');
+  assert.equal(resolveTabFromLocation('/nieznana-trasa', '', 'bills'), 'bills');
+});
+
+test('Regresja: estimateBillCheck dla obecnej taryfy G12w i dynamicznej porównuje względem bieżącej taryfy', () => {
+  const profile = JSON.parse(
+    fs.readFileSync(new URL('../src/data/pse-12m-profile.json', import.meta.url), 'utf8'),
+  );
+
+  const checkG12w = estimateBillCheck({
+    monthlyBillPln: 350,
+    profile: 'standard',
+    operatorId: 'tauron',
+    rollingAvgBrutto: 0.75,
+    rollingCheapBrutto: 0.4,
+    rollingPeakBrutto: 1.2,
+    monthlyProfile: profile.months,
+    currentTariff: 'G12w',
+  });
+  const seasonal = calculateSeasonalSavings(
+    {
+      operatorId: 'tauron',
+      houseKwh: checkG12w.estimatedKwh,
+      pvKwp: 0,
+      bessKwh: 0,
+      bessCostPln: 0,
+      evKmPerYear: 0,
+    },
+    profile.months,
+  );
+  assert.equal(checkG12w.worthSwitching, false);
+  assert.equal(checkG12w.recommendedTariff, 'G12w');
+  assert.ok(checkG12w.verdictTitle.includes('G12w'));
+  assert.equal(checkG12w.g12wAnnualSavingsPln, seasonal.costG11 - seasonal.costG12w);
+
+  const checkDyn = estimateBillCheck({
+    monthlyBillPln: 500,
+    profile: 'standard',
+    operatorId: 'tauron',
+    rollingAvgBrutto: 0.75,
+    rollingCheapBrutto: 0.4,
+    rollingPeakBrutto: 1.2,
+    monthlyProfile: profile.months,
+    currentTariff: 'dynamic',
+  });
+  const seasonalDyn = calculateSeasonalSavings(
+    {
+      operatorId: 'tauron',
+      houseKwh: checkDyn.estimatedKwh,
+      pvKwp: 0,
+      bessKwh: 0,
+      bessCostPln: 0,
+      evKmPerYear: 0,
+    },
+    profile.months,
+  );
+  assert.equal(checkDyn.worthSwitching, true);
+  assert.equal(checkDyn.recommendedTariff, 'G12w');
+  assert.equal(
+    checkDyn.potentialAnnualSavingsPln,
+    Math.round(seasonalDyn.costDynamicNoBess - seasonalDyn.costG12w),
+  );
+  assert.ok(checkDyn.verdictTitle.includes('G12w'));
+});
+
+test('Regresja: calculateEvSession nie obcina czasu ładowania do 10 h i liczy porównanie z G11', () => {
+  const slow = calculateEvSession({
+    chargerKw: 2.3,
+    needKwh: 60,
+    window: null,
+    operatorId: 'tauron',
+  });
+  assert.equal(slow.gridKwh, 69.6);
+  assert.equal(slow.hoursNeeded, 31);
+  assert.ok(slow.hoursNeeded > 24);
+  assert.ok(slow.g11SessionCostPln > 0);
+  assert.equal(slow.savingVsG11Pln, 0);
+
+  const fast = calculateEvSession({
+    chargerKw: 7.4,
+    needKwh: 25,
+    window: { start: 1, end: 5, avgNetto: 0.3, avgBrutto: 0.369 },
+    operatorId: 'tauron',
+  });
+  assert.equal(fast.hoursNeeded, 4);
+  assert.ok(fast.g11SessionCostPln > fast.sessionCostPln);
+  assert.equal(
+    fast.savingVsG11Pln,
+    Number((fast.g11SessionCostPln - fast.sessionCostPln).toFixed(2)),
+  );
+  assert.ok(fast.savingVsG11Pln > 0);
+});
+
+test('Regresja: estimateBillCheck zbiega spójnie na progach URE dla niskich rachunków (60–140 zł/mies.)', () => {
+  const profile = JSON.parse(
+    fs.readFileSync(new URL('../src/data/pse-12m-profile.json', import.meta.url), 'utf8'),
+  );
+
+  for (const bill of [60, 75, 110, 140]) {
+    const check = estimateBillCheck({
+      monthlyBillPln: bill,
+      profile: 'standard',
+      operatorId: 'tauron',
+      rollingAvgBrutto: 0.75,
+      rollingCheapBrutto: 0.4,
+      rollingPeakBrutto: 1.2,
+      monthlyProfile: profile.months,
+    });
+    assert.ok(check.estimatedKwh > 0, `Brak kWh dla ${bill} zł`);
+    const expectedFixed = estimateMonthlyFixedFeeBrutto(
+      'tauron',
+      check.estimatedKwh,
+      check.estimatedKwh >= 2800 ? 3 : 1,
+    );
+    assert.equal(
+      check.estimatedFixedMonthlyPln,
+      expectedFixed,
+      `Brak zbieżności progu URE dla ${bill} zł (${check.estimatedKwh} kWh)`,
+    );
+    if (bill === 60) {
+      assert.equal(check.worthSwitching, false);
+      assert.equal(check.recommendedTariff, 'G11');
+    }
+  }
 });

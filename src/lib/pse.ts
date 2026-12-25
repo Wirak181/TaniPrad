@@ -12,6 +12,22 @@ const PSE_TIMEOUT_MS = 8000;
 // wpis dziennie bez końca. 14 wpisów pokrywa dziś/jutro i okno 7 dni.
 const STALE_CACHE_MAX_ENTRIES = 14;
 const staleCache = new Map<string, DayPrices>();
+const liveDayCache = new Map<string, { data: DayPrices; expiresAt: number }>();
+const inFlightDayRequests = new Map<string, Promise<DayPrices>>();
+
+function rememberInLiveCache(
+  dateStr: string,
+  data: DayPrices,
+  ttlMs: number,
+): void {
+  liveDayCache.delete(dateStr);
+  liveDayCache.set(dateStr, { data, expiresAt: Date.now() + ttlMs });
+  while (liveDayCache.size > STALE_CACHE_MAX_ENTRIES) {
+    const oldest = liveDayCache.keys().next().value;
+    if (oldest === undefined) break;
+    liveDayCache.delete(oldest);
+  }
+}
 
 function rememberInStaleCache(dateStr: string, data: DayPrices): void {
   // Ponowny zapis odświeża pozycję w kolejności LRU (Map trzyma kolejność
@@ -64,61 +80,120 @@ export function polandCurrentHour(now: Date = new Date()): number {
   return Number(h) % 24;
 }
 
-export async function fetchPseDay(dateStr: string): Promise<DayPrices> {
-  const filter = encodeURIComponent(`business_date eq '${dateStr}'`);
-  const url = `https://api.raporty.pse.pl/api/rce-pln?$filter=${filter}&$first=100`;
+export interface FetchPseDayOptions {
+  live?: boolean;
+  todayStr?: string;
+}
 
-  try {
-    const resp = await fetch(url, {
-      signal: AbortSignal.timeout(PSE_TIMEOUT_MS),
-      next: { revalidate: 900 },
-      headers: {
-        'User-Agent': 'TaniPradLive/1.0 (public PSE RCE SSR)',
-        Accept: 'application/json',
-      },
-    });
-
-    if (!resp.ok) {
-      throw new Error(`PSE API HTTP ${resp.status}`);
-    }
-
-    const json = (await resp.json()) as {
-      value?: Array<{ period?: string; rce_pln?: number; publication_ts?: string }>;
-    };
-    const rows = Array.isArray(json.value) ? json.value : [];
-    const hourly = aggregateQuarterHoursToHourly(rows);
-    const quarters = parseQuarterHours(rows);
-    const data: DayPrices = {
-      ...summarizeHourlyDay(dateStr, hourly, rows[0]?.publication_ts || null),
-      quarters,
-    };
-
-    if (data.available) {
-      rememberInStaleCache(dateStr, data);
-      return data;
-    }
-    // Pusta odpowiedź (np. chwilowy brak publikacji) przy wcześniej znanych
-    // danych: pokaż ostatnie znane z flagą stale zamiast pustego dnia.
-    return (
-      staleFallback(dateStr) ?? {
-        date: dateStr,
-        available: false,
-        stale: false,
-        hourly: [],
-        summary: null,
-      }
-    );
-  } catch {
-    return (
-      staleFallback(dateStr) ?? {
-        date: dateStr,
-        available: false,
-        stale: false,
-        hourly: [],
-        summary: null,
-      }
-    );
+function getLiveTtlMs(
+  dateStr: string,
+  todayStr: string,
+  available: boolean,
+): number {
+  if (dateStr > todayStr) {
+    return available ? 900_000 : 120_000;
   }
+  if (dateStr === todayStr) {
+    return available ? 900_000 : 120_000;
+  }
+  return available ? 3_600_000 : 300_000;
+}
+
+export async function fetchPseDay(
+  dateStr: string,
+  options?: FetchPseDayOptions,
+): Promise<DayPrices> {
+  const isLive = Boolean(options?.live);
+  const todayStr = options?.todayStr ?? polandDateString(0);
+
+  if (isLive) {
+    const cached = liveDayCache.get(dateStr);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+    const existing = inFlightDayRequests.get(dateStr);
+    if (existing) return existing;
+  }
+
+  const runFetch = async (): Promise<DayPrices> => {
+    const filter = encodeURIComponent(`business_date eq '${dateStr}'`);
+    const url = `https://api.raporty.pse.pl/api/rce-pln?$filter=${filter}&$first=100`;
+
+    try {
+      const resp = await fetch(url, {
+        signal: AbortSignal.timeout(PSE_TIMEOUT_MS),
+        ...(isLive ? { cache: 'no-store' as const } : { next: { revalidate: 900 } }),
+        headers: {
+          'User-Agent': 'TaniPradLive/1.0 (public PSE RCE SSR)',
+          Accept: 'application/json',
+        },
+      });
+
+      if (!resp.ok) {
+        throw new Error(`PSE API HTTP ${resp.status}`);
+      }
+
+      const json = (await resp.json()) as {
+        value?: Array<{ period?: string; rce_pln?: number; publication_ts?: string }>;
+      };
+      const rows = Array.isArray(json.value) ? json.value : [];
+      const hourly = aggregateQuarterHoursToHourly(rows);
+      const quarters = parseQuarterHours(rows);
+      const data: DayPrices = {
+        ...summarizeHourlyDay(dateStr, hourly, rows[0]?.publication_ts || null),
+        quarters,
+      };
+
+      if (data.available) {
+        rememberInStaleCache(dateStr, data);
+        if (isLive) {
+          rememberInLiveCache(
+            dateStr,
+            data,
+            getLiveTtlMs(dateStr, todayStr, true),
+          );
+        }
+        return data;
+      }
+
+      const fallback =
+        staleFallback(dateStr) ?? {
+          date: dateStr,
+          available: false,
+          stale: false,
+          hourly: [],
+          summary: null,
+        };
+      if (isLive) {
+        rememberInLiveCache(
+          dateStr,
+          fallback,
+          getLiveTtlMs(dateStr, todayStr, false),
+        );
+      }
+      return fallback;
+    } catch {
+      return (
+        staleFallback(dateStr) ?? {
+          date: dateStr,
+          available: false,
+          stale: false,
+          hourly: [],
+          summary: null,
+        }
+      );
+    }
+  };
+
+  if (!isLive) {
+    return runFetch();
+  }
+
+  const promise = runFetch().finally(() => {
+    inFlightDayRequests.delete(dateStr);
+  });
+  inFlightDayRequests.set(dateStr, promise);
+  return promise;
 }
 export interface LivePseBundle {
   currentHour: number;
@@ -128,21 +203,26 @@ export interface LivePseBundle {
   rollingCheapBrutto: number;
   rollingPeakBrutto: number;
   rollingDaysCount: number;
+  fetchedAt?: string;
 }
 
 /**
  * Pobiera dzisiejsze i jutrzejsze stawki PSE oraz średnią z ostatnich 7 dni
  * dla bardziej miarodajnych obliczeń rocznych w kalkulatorze.
  */
-export async function getLivePseBundle(): Promise<LivePseBundle> {
+export async function getLivePseBundle(options?: {
+  live?: boolean;
+}): Promise<LivePseBundle> {
+  const isLive = Boolean(options?.live);
   const todayStr = polandDateString(0);
   const tomorrowStr = polandDateString(1);
   const pastDates = [-1, -2, -3, -4, -5, -6].map((d) => polandDateString(d));
+  const fetchOpts = isLive ? { live: true, todayStr } : undefined;
 
   const [today, tomorrow, ...pastDays] = await Promise.all([
-    fetchPseDay(todayStr),
-    fetchPseDay(tomorrowStr),
-    ...pastDates.map((d) => fetchPseDay(d)),
+    fetchPseDay(todayStr, fetchOpts),
+    fetchPseDay(tomorrowStr, fetchOpts),
+    ...pastDates.map((d) => fetchPseDay(d, fetchOpts)),
   ]);
 
   const validDays = [today, ...pastDays].filter(
@@ -186,5 +266,6 @@ export async function getLivePseBundle(): Promise<LivePseBundle> {
     rollingCheapBrutto,
     rollingPeakBrutto,
     rollingDaysCount: validDays.length,
+    fetchedAt: new Date().toISOString(),
   };
 }

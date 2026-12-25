@@ -1,14 +1,23 @@
 import type { Metadata } from 'next';
-import { Plus_Jakarta_Sans } from 'next/font/google';
+import { IBM_Plex_Mono, IBM_Plex_Sans } from 'next/font/google';
 import { SITE_URL } from '@/lib/seo';
 import './globals.css';
 
-const jakarta = Plus_Jakarta_Sans({
+const plexSans = IBM_Plex_Sans({
   subsets: ['latin', 'latin-ext'],
-  weight: ['400', '500', '600', '700', '800'],
+  weight: ['400', '500', '600'],
   variable: '--font-sans',
   display: 'swap',
 });
+
+const plexMono = IBM_Plex_Mono({
+  subsets: ['latin', 'latin-ext'],
+  weight: ['400', '500'],
+  variable: '--font-mono',
+  display: 'swap',
+});
+
+const fontScaleInitScript = `try{var s=localStorage.getItem('taniprad_font_scale_v1');if(s==='large'){document.documentElement.classList.add('large-font');}else if(s==='xlarge'){document.documentElement.classList.add('xlarge-font');}var a=localStorage.getItem('taniprad_appliance_audit_v2');if(a&&a.indexOf('"completedWizard":true')!==-1){document.documentElement.dataset.auditSaved='1';}}catch(e){}`;
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -27,7 +36,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="pl" className={jakarta.variable}>
+    <html
+      lang="pl"
+      className={`${plexSans.variable} ${plexMono.variable}`}
+      suppressHydrationWarning
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: fontScaleInitScript }} />
+      </head>
       <body>{children}</body>
     </html>
   );

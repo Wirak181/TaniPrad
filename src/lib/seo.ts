@@ -41,10 +41,9 @@ export function buildPageMetadata(page: SeoPageConfig): Metadata {
 }
 
 /**
- * Dane strukturalne strony. FAQ celowo nie jest tu opisywane jako FAQPage:
- * sekcja „Najczęstsze pytania” pokazuje się dopiero po przełączeniu zakładki
- * dashboardu na „Planer domu” albo „Operatorzy i Mapa”, więc nie jest treścią
- * widoczną przy wejściu na stronę główną ani żadną podstronę SEO.
+ * Dane strukturalne strony. FAQPage dodajemy wyłącznie na stronach, na których
+ * sekcja „Najczęstsze pytania” jest renderowana bezpośrednio w pierwszym widoku
+ * SSR (today, planner, map).
  */
 export function buildPageJsonLd(page: SeoPageConfig): Record<string, unknown> {
   const url = pageUrl(page.slug);
@@ -64,6 +63,25 @@ export function buildPageJsonLd(page: SeoPageConfig): Record<string, unknown> {
     inLanguage: 'pl-PL',
     isPartOf: { '@id': `${SITE_URL}#website` },
   };
+  const hasVisibleFaq =
+    page.defaultTab === 'today' ||
+    page.defaultTab === 'planner' ||
+    page.defaultTab === 'map';
+  const faqNode = hasVisibleFaq
+    ? {
+        '@type': 'FAQPage',
+        '@id': `${url}#faq`,
+        inLanguage: 'pl-PL',
+        mainEntity: FAQ_ITEMS.map((item) => ({
+          '@type': 'Question',
+          name: item.q,
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: item.a,
+          },
+        })),
+      }
+    : null;
 
   if (!page.slug) {
     return {
@@ -82,6 +100,7 @@ export function buildPageJsonLd(page: SeoPageConfig): Record<string, unknown> {
           description: page.description,
           offers: { '@type': 'Offer', price: '0', priceCurrency: 'PLN' },
         },
+        ...(faqNode ? [faqNode] : []),
       ],
     };
   }
@@ -103,11 +122,36 @@ export function buildPageJsonLd(page: SeoPageConfig): Record<string, unknown> {
           { '@type': 'ListItem', position: 2, name: page.h1, item: url },
         ],
       },
+      ...(faqNode ? [faqNode] : []),
     ],
   };
 }
 
 export type DashboardTab = 'today' | 'planner' | 'bess_pv' | 'ev' | 'bills' | 'map';
+
+export const TAB_TO_PATH: Record<DashboardTab, string> = {
+  today: '/',
+  planner: '/kalkulator-zuzycia-pradu',
+  bess_pv: '/kalkulator-magazynu-energii',
+  ev: '/ladowanie-auta-elektrycznego',
+  bills: '/moje-rachunki',
+  map: '/?widok=operatorzy',
+};
+
+export function resolveTabFromLocation(
+  pathname: string,
+  search: string,
+  fallback: DashboardTab,
+): DashboardTab {
+  if (search) {
+    const params = new URLSearchParams(search);
+    if (params.get('widok') === 'operatorzy') return 'map';
+  }
+  const slug = pathname.replace(/^\/+|\/+$/g, '');
+  if (!slug) return 'today';
+  const matched = SEO_ROUTES[slug];
+  return matched ? matched.defaultTab : fallback;
+}
 
 export interface SeoPageConfig {
   slug: string;
@@ -124,7 +168,7 @@ export const HOME_SEO: SeoPageConfig = {
   title: 'TaniPrąd.pl — Ceny prądu na żywo (PSE) i kalkulator oszczędności',
   description:
     'Sprawdź aktualne godzinowe ceny prądu w Polsce na dziś i jutro. Zobacz, kiedy najtaniej włączyć pralkę, zmywarkę, ładować auto elektryczne lub magazyn energii.',
-  h1: 'Sprawdź, kiedy prąd jest dziś najtańszy',
+  h1: 'Ceny prądu na dziś i jutro',
   subtitle:
     'Oficjalne stawki godzinowe Polskich Sieci Elektroenergetycznych (PSE) na dziś i jutro. Czytelnie, bez rejestracji i bez podawania numeru telefonu.',
   defaultOperator: 'tauron',
@@ -220,6 +264,17 @@ export const SEO_ROUTES: Record<string, SeoPageConfig> = {
     defaultOperator: 'tauron',
     defaultTab: 'bills',
   },
+  'kalkulator-zuzycia-pradu': {
+    slug: 'kalkulator-zuzycia-pradu',
+    title: 'Kalkulator zużycia prądu w domu — ile kWh i zł zużywają urządzenia',
+    description:
+      'Sprawdź bez rejestracji, które urządzenia w domu zużywają najwięcej prądu. Policz koszt lodówki, pralki, płyty indukcyjnej i bojlera w taryfie G11, G12w i dynamicznej.',
+    h1: 'Kalkulator zużycia prądu w domu',
+    subtitle:
+      'Wybierz swoje sprzęty, sprawdź udział w miesięcznym rachunku i zobacz, czy zmiana godzin lub taryfy realnie się opłaca.',
+    defaultOperator: 'tauron',
+    defaultTab: 'planner',
+  },
 };
 
 export const FAQ_ITEMS = [
@@ -228,11 +283,35 @@ export const FAQ_ITEMS = [
     a: 'Wszystkie stawki są pobierane automatycznie z oficjalnego, publicznego systemu Polskich Sieci Elektroenergetycznych (PSE — Rynkowa Cena Energii RCE). Dane na kolejny dzień pojawiają się codziennie między 13:30 a 14:30.',
   },
   {
-    q: 'Czy cena na wykresie to pełny koszt prądu na fakturze?',
-    a: 'Na wykresie widoczna jest rynkowa cena samej energii elektrycznej (RCE). Na fakturze od operatora (np. Tauron, PGE, Enea) doliczana jest opłata dystrybucyjna ok. 0,39–0,46 zł/kWh oraz marża sprzedawcy — nasz kalkulator oraz planer urządzeń automatycznie je uwzględniają.',
+    q: 'Czy godziny z wykresu zmieniają mój rachunek w obecnej taryfie G11?',
+    a: 'Nie. W najpopularniejszej w Polsce taryfie G11 płacisz stałą stawkę za każdą kWh przez całą dobę, niezależnie od godziny włączenia pralki czy zmywarki. Godziny z wykresu obniżają rachunek w taryfie dynamicznej oraz wpływają na stawkę sprzedaży energii z fotowoltaiki w systemie net-billing.',
   },
   {
-    q: 'Dla kogo taryfa dynamiczna opłaca się najbardziej?',
-    a: 'Najwięcej zyskują gospodarstwa, które mogą przesuwać większe zużycie na najtańsze godziny doby — przede wszystkim właściciele fotowoltaiki z magazynem energii (BESS), pomp ciepła z buforem oraz aut elektrycznych ładowanych w domu.',
+    q: 'G12, G12w czy taryfa dynamiczna — co wybrać bez magazynu energii?',
+    a: 'Dla większości domów i mieszkań bez magazynu energii oraz automatyki domowej bezpieczniejszą i często tańszą opcją niż taryfa dynamiczna jest dwustrefowa taryfa G12 (noce i 13:00–15:00) lub G12w (dodatkowo całe weekendy i święta ustawowe). Taryfa dynamiczna wymaga aktywnego przesuwania dużego zużycia i akceptacji okresowych skoków cen giełdowych.',
+  },
+  {
+    q: 'Czy cena na wykresie to pełny koszt prądu na fakturze?',
+    a: 'Nie — domyślnie w trybie „Pełna cena (z przesyłem)” doliczamy zmienną opłatę dystrybucyjną operatora (ok. 0,39–0,46 zł/kWh) oraz orientacyjną marżę sprzedawcy. Na fakturze występują jednak także opłaty stałe niezależne od godziny zużycia.',
+  },
+  {
+    q: 'Co to są opłaty stałe i dlaczego nie zmniejszę ich zmianą godziny?',
+    a: 'To comiesięczne pozycje wynikające z posiadania przyłącza i umowy: opłata abonamentowa, sieciowa stała oraz progowa opłata mocowa URE (zwykle łącznie ok. 18–50 zł brutto miesięcznie, zależnie od przyłącza 1- lub 3-fazowego i progu zużycia). Płacisz je niezależnie od tego, o której godzinie korzystasz z urządzeń.',
+  },
+  {
+    q: 'Czy potrzebuję specjalnego licznika zdalnego odczytu (LZO) i co jeśli wynajmuję mieszkanie?',
+    a: 'Tak — umowę z ceną dynamiczną można zawrzeć wyłącznie przy posiadaniu licznika zdalnego odczytu (LZO). Możesz to sprawdzić na obudowie licznika lub w portalu operatora (np. Tauron eLicznik, Energa Mój Licznik, eBOK PGE/Enea). Bez LZO możesz wybrać taryfę G12 lub G12w. Przy wynajmie zmianę taryfy lub wymianę licznika trzeba uzgodnić z właścicielem lokalu (lub przepisać umowę na siebie).',
+  },
+  {
+    q: 'Mieszkam w bloku i obowiązuje cisza nocna — czy opłaca się cokolwiek przesuwać?',
+    a: 'W bloku nie musisz włączać głośnej pralki ani suszarki o 02:00 w nocy. W taryfie G12/G12w tańsza strefa działa także w dzień między 13:00 a 15:00 oraz przez całe weekendy i święta (w G12w). Przy małym zużyciu poniżej 1 200–1 500 kWh/rok różnica względem G11 bywa jednak niewielka.',
+  },
+  {
+    q: 'Mam fotowoltaikę sprzed kwietnia 2022 r. (net-metering) — czy zmieniać system na net-billing?',
+    a: 'W starym systemie opustów (net-metering) odbierasz z sieci 0,8 kWh (do 10 kWp) lub 0,7 kWh (powyżej 10 kWp) za każdą oddaną kWh. Przejście na net-billing lub taryfę dynamiczną oznacza trwałą i nieodwracalną utratę opustów — w zdecydowanej większości przypadków jest to nieopłacalne bez dużego magazynu energii.',
+  },
+  {
+    q: 'Krótki słowniczek pojęć (RCE, OSD, LZO, BESS, LFP, netto/brutto)',
+    a: 'RCE to rynkowa cena energii elektrycznej publikowana przez PSE. OSD to lokalny operator sieci (Tauron, PGE, Enea, Energa, E.ON/Stoen), który odpowiada za kable i licznik. LZO to licznik zdalnego odczytu wysyłający dane co 15 min. BESS to domowy magazyn energii, a LFP to rodzaj trwałych ogniw litowo-żelazowo-fosforanowych. Cena netto nie zawiera 23% VAT (używana m.in. przy wycenie sprzedaży z PV), a brutto zawiera VAT.',
   },
 ];

@@ -50,6 +50,7 @@ test('Wszystkie podstrony SEO i JSON-LD są zdefiniowane', () => {
     'taryfa-dynamiczna-energa',
     'taryfa-dynamiczna-eon',
     'kalkulator-magazynu-energii',
+    'kalkulator-zuzycia-pradu',
     'ladowanie-auta-elektrycznego',
     'moje-rachunki',
   ]) {
@@ -61,6 +62,7 @@ test('Architektura 6 widoków (App Shell) jest skonfigurowana dla desktopu i mob
   const seoTs = fs.readFileSync(path.join(rootDir, 'src', 'lib', 'seo.ts'), 'utf8');
   assert.ok(seoTs.includes('export type DashboardTab'));
   assert.ok(seoTs.includes("defaultTab: 'today'"));
+  assert.ok(seoTs.includes("defaultTab: 'planner'"));
   assert.ok(seoTs.includes("defaultTab: 'bess_pv'"));
   assert.ok(seoTs.includes("defaultTab: 'ev'"));
   assert.ok(seoTs.includes("defaultTab: 'bills'"));
@@ -77,4 +79,69 @@ test('Architektura 6 widoków (App Shell) jest skonfigurowana dla desktopu i mob
   );
   assert.ok(dashboardTsx.includes('aria-current='));
   assert.ok(dashboardTsx.includes('mobile-tabbar'));
+});
+
+test('Brak natrętnych okien przeglądarki (window.alert/confirm/prompt) w src/', () => {
+  function walkSrc(dir) {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkSrc(full));
+      else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
+
+  for (const file of walkSrc(path.join(rootDir, 'src'))) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.equal(
+      /\bwindow\.(alert|confirm|prompt)\s*\(/.test(content),
+      false,
+      `Znaleziono window.alert/confirm/prompt w ${path.relative(rootDir, file)}`,
+    );
+  }
+});
+
+test('Kontrakt UX (Etapy A–D): NextStepBar, stabilne popovery i bezpieczne potwierdzenia', () => {
+  const nextStepBarPath = path.join(
+    rootDir,
+    'src',
+    'components',
+    'dashboard',
+    'NextStepBar.tsx',
+  );
+  assert.ok(fs.existsSync(nextStepBarPath), 'Brak komponentu NextStepBar.tsx');
+
+  const viewsDir = path.join(rootDir, 'src', 'components', 'dashboard', 'views');
+  for (const file of [
+    'TodayView.tsx',
+    'PlannerView.tsx',
+    'PvBessView.tsx',
+    'EvView.tsx',
+    'BillsView.tsx',
+    'MapView.tsx',
+  ]) {
+    const content = fs.readFileSync(path.join(viewsDir, file), 'utf8');
+    assert.ok(content.includes('NextStepBar'), `Brak NextStepBar w ${file}`);
+  }
+
+  const wizard = fs.readFileSync(
+    path.join(viewsDir, 'planner', 'AuditWizard.tsx'),
+    'utf8',
+  );
+  assert.ok(wizard.includes('openRooms'));
+  assert.equal(wizard.includes("'' as ApplianceRoom"), false);
+
+  const chart = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'dashboard', 'PsePriceChart.tsx'),
+    'utf8',
+  );
+  assert.ok(chart.includes('chart-more-popover'));
+  assert.equal(chart.includes('<details className="chart-more-options">'), false);
+
+  const bills = fs.readFileSync(path.join(viewsDir, 'BillsView.tsx'), 'utf8');
+  assert.ok(bills.includes('inline-confirm-bar'));
+  assert.ok(bills.includes('UndoIcon'));
 });

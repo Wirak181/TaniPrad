@@ -1,0 +1,814 @@
+/* Wykres cen PSE (bezramkowy rozkład jazdy Swiss — zero <pattern> i pasów) */
+.chart-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.chart-title {
+  font-size: var(--text-xl);
+  font-weight: 500;
+  letter-spacing: var(--tracking-snug);
+  color: var(--color-text-primary);
+  line-height: var(--lh-snug);
+}
+
+.chart-inspector-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 0.375rem;
+}
+
+.chart-inspector {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+}
+
+.chart-inspector strong {
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.chart-step-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.chart-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.chart-step-btn:hover:not(:disabled) {
+  border-color: var(--color-navy-900);
+  background: var(--color-bg-canvas);
+}
+
+.chart-step-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.chart-header-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.chart-more-options {
+  position: relative;
+}
+
+.chart-more-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--color-text-muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0.125rem 0;
+}
+
+.chart-more-trigger:hover {
+  color: var(--color-navy-900);
+}
+
+.chart-more-trigger svg {
+  transition: transform var(--dur-fast) var(--ease-swiss);
+}
+
+.chart-more-trigger[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.chart-more-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.375rem);
+  z-index: 40;
+  min-width: 19rem;
+  padding: 0.875rem;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--elevation-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.chart-more-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.chart-more-label {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.chart-shell {
+  width: 100%;
+  margin-top: 0.5rem;
+}
+
+.chart-scroll-area {
+  width: 100%;
+}
+
+.chart-scroll-area.is-scrollable {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 0.25rem;
+}
+
+/* 24h wykres ZAWSZE mieści się bez scrolla w bok (również na 375px) */
+.svg-chart--hourly {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.svg-chart--quarters {
+  width: 96rem;
+  height: auto;
+  display: block;
+}
+
+.chart-bar {
+  cursor: pointer;
+}
+
+.chart-bar-hit {
+  fill: transparent;
+}
+
+.chart-bar:focus {
+  outline: none;
+}
+
+.chart-bar:focus-visible .bar-shape {
+  stroke: var(--color-brand-primary);
+  stroke-width: 2;
+}
+
+.chart-axis-text {
+  font-family: var(--font-family-mono);
+  fill: var(--color-chart-axis);
+}
+
+.chart-bracket-label {
+  font-family: var(--font-family-mono);
+  font-weight: 500;
+  fill: var(--color-text-secondary);
+}
+
+.chart-now-label {
+  font-family: var(--font-family-mono);
+  font-weight: 500;
+  fill: var(--color-brand-primary);
+}
+
+.chart-avg-label {
+  font-family: var(--font-family-mono);
+  fill: var(--color-text-muted);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.25rem;
+  margin-top: 0.875rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.swatch {
+  display: inline-block;
+  width: 0.5625rem;
+  height: 0.5625rem;
+  border-radius: 1px;
+}
+
+.swatch-cheap {
+  background: var(--color-chart-cheap);
+}
+
+.swatch-peak {
+  background: var(--color-chart-peak);
+}
+
+.swatch-neutral {
+  background: var(--color-chart-neutral);
+}
+
+.swatch-neg {
+  background: var(--color-chart-negative);
+}
+
+.swatch-avg {
+  width: 0.875rem;
+  height: 0;
+  border-top: 1.5px dashed var(--color-chart-axis);
+  border-radius: 0;
+}
+
+.swatch-now {
+  width: 0.5rem;
+  height: 0.5rem;
+  background: var(--color-brand-primary);
+}
+
+.chart-empty {
+  min-height: 17.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2.5rem 1rem;
+  border-top: 1px solid var(--color-hairline);
+  border-bottom: 1px solid var(--color-hairline);
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* Panel 4 kwadransów */
+.quarter-panel {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-hairline);
+}
+
+.quarter-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.quarter-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.quarter-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.quarter-tile:hover {
+  border-color: var(--color-border-control-strong);
+}
+
+.quarter-tile.active {
+  border-color: var(--color-navy-900);
+  background: var(--color-bg-canvas);
+}
+
+.quarter-tile-time {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.quarter-tile-price {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* Smukłe paski porównania taryf (.compare-bars, 8px wysokości, 2px rogi) */
+.compare-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  margin-top: 1.5rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--color-hairline);
+}
+
+.compare-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.375rem;
+  font-size: var(--text-sm);
+}
+
+.compare-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--color-text-secondary);
+}
+
+.winner-tag {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-status-cheap);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.compare-row-values {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.compare-delta {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.compare-track {
+  width: 100%;
+  height: 0.5rem;
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-canvas);
+  overflow: hidden;
+}
+
+.compare-fill {
+  height: 100%;
+  border-radius: var(--radius-xs);
+}
+
+.compare-fill--best {
+  background: var(--color-chart-cheap);
+}
+
+.compare-fill--baseline {
+  background: var(--color-navy-900);
+}
+
+.compare-fill--primary {
+  background: var(--color-brand-primary);
+}
+
+.compare-fill--neutral {
+  background: var(--color-chart-neutral);
+}
+
+/* Rozkład sezonowy 12 miesięcy (ujemne kwoty POD słupkiem, brak obcinania) */
+.seasonal-box {
+  margin-top: 1.75rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--color-hairline);
+}
+
+.seasonal-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.seasonal-bars {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+.seasonal-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.seasonal-val-top,
+.seasonal-val-bot {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  height: 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.seasonal-diverging {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.seasonal-pos-zone,
+.seasonal-neg-zone {
+  width: 100%;
+  height: 4rem;
+  display: flex;
+  justify-content: center;
+}
+
+.seasonal-pos-zone {
+  align-items: flex-end;
+  border-bottom: 1px solid var(--color-navy-900);
+}
+
+.seasonal-neg-zone {
+  align-items: flex-start;
+}
+
+.seasonal-fill {
+  width: 68%;
+  min-height: 2px;
+  border-radius: 1px;
+}
+
+.seasonal-fill.pos {
+  background: var(--color-chart-cheap);
+}
+
+.seasonal-fill.neg {
+  background: var(--color-chart-peak);
+}
+
+.seasonal-lbl {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  margin-top: 0.25rem;
+}
+
+.seasonal-list-mobile {
+  display: none;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.seasonal-row {
+  display: grid;
+  grid-template-columns: 2.5rem 1fr 4.5rem;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: var(--text-xs);
+}
+
+.seasonal-row-lbl {
+  font-family: var(--font-family-mono);
+  color: var(--color-text-muted);
+}
+
+.seasonal-row-track {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 0.5rem;
+  background: var(--color-bg-canvas);
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+}
+
+.seasonal-row-neg {
+  display: flex;
+  justify-content: flex-end;
+  border-right: 1px solid var(--color-navy-900);
+}
+
+.seasonal-row-pos {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.seasonal-row-fill-neg {
+  height: 100%;
+  background: var(--color-chart-peak);
+  border-radius: 1px 0 0 1px;
+}
+
+.seasonal-row-fill-pos {
+  height: 100%;
+  background: var(--color-chart-cheap);
+  border-radius: 0 1px 1px 0;
+}
+
+.seasonal-row-val {
+  font-family: var(--font-family-mono);
+  text-align: right;
+  font-weight: 500;
+}
+
+/* Wykres w widoku Moje Rachunki */
+.bills-chart-wrap {
+  margin: 1.5rem 0;
+  padding-bottom: 0.5rem;
+  overflow-x: auto;
+}
+
+.bills-bars-stage {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 1rem;
+  min-height: 11.5rem;
+  padding-top: 1.75rem;
+  border-bottom: 1px solid var(--color-navy-900);
+}
+
+.bills-ref-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1.5px dashed var(--color-navy-900);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.bills-ref-tag {
+  position: absolute;
+  right: 0;
+  top: -1.375rem;
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  padding: 0 0.25rem;
+}
+
+.bills-bar-col {
+  flex: 1 0 3.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.bills-bar-val {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.bills-bar-track {
+  width: 100%;
+  max-width: 3rem;
+  height: 7.5rem;
+  display: flex;
+  align-items: flex-end;
+}
+
+.bills-bar-fill {
+  width: 100%;
+  background: var(--color-chart-neutral-hover);
+  border-radius: 1px 1px 0 0;
+}
+
+.bills-bar-lbl {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  padding: 0.375rem 0 0;
+}
+
+@media (max-width: 640px) {
+  .chart-header-right {
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  .chart-more-popover {
+    left: 0;
+    right: auto;
+    min-width: min(20rem, calc(100vw - 2rem));
+  }
+
+  .quarter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .seasonal-bars {
+    display: none;
+  }
+
+  .seasonal-list-mobile {
+    display: flex;
+  }
+}
+
+/* --- KONCEPCJA B (Swiss Motion): Pasek struktury rachunku 12px --- */
+.bill-stack-wrap {
+  padding: 0.875rem 0;
+  border-top: 1px solid var(--color-hairline);
+  border-bottom: 1px solid var(--color-hairline);
+  background: var(--color-bg-surface);
+  margin-bottom: 1.5rem;
+}
+
+.bill-stack-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+
+.bill-stack-title {
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-mono-wide);
+}
+
+.bill-stack-total {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.bill-stack-bar {
+  display: flex;
+  width: 100%;
+  height: 0.75rem;
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+  background: var(--color-bg-canvas);
+}
+
+.bill-stack-seg {
+  height: 100%;
+  transition: width var(--dur-morph) var(--ease-swiss);
+}
+
+.bill-stack-seg.is-fixed {
+  background: var(--color-audit-fixed);
+}
+
+.bill-stack-seg.is-baseload {
+  background: var(--color-audit-baseload);
+}
+
+.bill-stack-seg.is-comfort {
+  background: var(--color-audit-comfort);
+}
+
+.bill-stack-seg.is-shiftable {
+  background: var(--color-audit-shiftable);
+}
+
+.bill-stack-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  margin-top: 0.625rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.bill-stack-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.swatch-fixed {
+  background: var(--color-audit-fixed);
+}
+
+.swatch-baseload {
+  background: var(--color-audit-baseload);
+}
+
+.swatch-comfort {
+  background: var(--color-audit-comfort);
+}
+
+.swatch-shiftable {
+  background: var(--color-audit-shiftable);
+}
+
+/* --- KONCEPCJA B (Swiss Motion): Profil obciążenia 24h --- */
+.load-profile-box {
+  margin-bottom: 1.75rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.load-profile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.load-profile-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.375rem 1.25rem;
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  margin-top: 0.25rem;
+}
+
+.load-profile-stats strong {
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.load-profile-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.load-bar-rect {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  transition: transform var(--dur-morph) var(--ease-swiss), fill var(--dur-morph) var(--ease-swiss);
+}
+
+@media (max-width: 640px) {
+  .bill-stack-legend {
+    gap: 0.25rem 0.75rem;
+  }
+}
+
+/* --- LIVE CLOCK & CONTINUOUS NOW MARKER (Swiss Modernism) --- */
+.live-clock-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+  font-family: var(--font-family-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.live-clock-text strong {
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.chart-now-marker {
+  transition: transform var(--dur-morph) var(--ease-swiss);
+}
+
+.quarter-tile.is-now:not(.active) {
+  border-color: var(--color-brand-primary);
+}
+
+.quarter-tile-now {
+  color: var(--color-brand-primary);
+  font-weight: 500;
+}
