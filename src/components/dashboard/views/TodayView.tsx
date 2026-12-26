@@ -311,6 +311,11 @@ export function TodayView({
           {activeDayPeakPremiumPct > 0 ? ` (+${activeDayPeakPremiumPct}%)` : ''}
         </span>
       </div>
+      <p className="calc-forecast-hint">
+        Źródło: notowania 15-min PSE (RCE — publiczne przybliżenie cen giełdy
+        TGE RDN dla umów dynamicznych). W trybie „Pełna cena” doliczamy przesył{' '}
+        {operator.name}.
+      </p>
 
       <section className="section-rule-tight" aria-label="Kalkulator oszczędności i warunki zmiany taryfy">
         <div className="split-grid">
@@ -422,6 +427,10 @@ export function TodayView({
                   {billInputError}
                 </p>
               )}
+              <p className="calc-forecast-hint">
+                Masz faktury prognozowane? Wpisz średnią z rozliczenia rocznego
+                albo sprawdź realne kWh z licznika w zakładce Rachunki.
+              </p>
             </div>
 
             <div className="calc-field-row">

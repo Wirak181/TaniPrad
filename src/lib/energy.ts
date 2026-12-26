@@ -13,6 +13,12 @@ export interface OperatorInfo {
   slug: string;
 }
 
+/** Realna średnia marża sprzedawcy w taryfach dynamicznych (zł/kWh brutto, 2026). */
+export const DEFAULT_DYNAMIC_MARGIN_BRUTTO = 0.1;
+
+/** Ustawowy współczynnik korekcyjny depozytu prosumenckiego przy rozliczeniu godzinowym RCE (od VII 2024). */
+export const NET_BILLING_DEPOSIT_FACTOR = 1.23;
+
 export const OPERATORS: Record<OperatorId, OperatorInfo> = {
   tauron: {
     id: 'tauron',
@@ -298,6 +304,8 @@ export interface EvSessionOutput {
   sessionCostPln: number;
   costPer100Km: number;
   highPowerWarning: boolean;
+  chargerWarningKind: 'none' | 'single_phase_32a' | 'three_phase_16a';
+  chargerWarningText: string | null;
   g11SessionCostPln: number;
   savingVsG11Pln: number;
 }
@@ -307,11 +315,15 @@ export interface BessArbitrageInput {
   peakBrutto: number;
   bessKwh: number;
   bessCostPln: number;
+  operatorId?: OperatorId;
+  distFeeBrutto?: number;
+  dynMarginBrutto?: number;
 }
 
 export interface BessArbitrageOutput {
   rtePct: number;
   degradationPerKwh: number;
+  gridLossCostPerKwh: number;
   effectiveSpread: number;
   netProfitPerKwh: number;
   breakEvenSpreadPln: number;
@@ -450,7 +462,7 @@ export function evChargingLossFactor(chargerKw: number): number {
 
 export function calculateEvSession(input: EvSessionInput): EvSessionOutput {
   const op = OPERATORS[input.operatorId] || OPERATORS.tauron;
-  const distAndMargin = op.distFeeBrutto + 0.06;
+  const distAndMargin = op.distFeeBrutto + DEFAULT_DYNAMIC_MARGIN_BRUTTO;
   const lossFactor = evChargingLossFactor(input.chargerKw);
   const lossPct = Math.round((lossFactor - 1) * 100);
   const gridKwh = Number((input.needKwh * lossFactor).toFixed(1));
@@ -467,6 +479,18 @@ export function calculateEvSession(input: EvSessionInput): EvSessionOutput {
     ? Number((g11SessionCostPln - sessionCostPln).toFixed(2))
     : 0;
 
+  let chargerWarningKind: EvSessionOutput['chargerWarningKind'] = 'none';
+  let chargerWarningText: string | null = null;
+  if (input.chargerKw >= 7 && input.chargerKw < 10) {
+    chargerWarningKind = 'single_phase_32a';
+    chargerWarningText =
+      'Przyłącze 1-fazowe (32 A): ładowarka 7,4 kW pobiera 32 A z jednej fazy — na typowym polskim przyłączu 25 A pełna moc wyzwoli bezpiecznik przedlicznikowy. Wymaga przyłącza ≥32–40 A lub ograniczenia prądu w ładowarce (np. do 16–20 A).';
+  } else if (input.chargerKw >= 10) {
+    chargerWarningKind = 'three_phase_16a';
+    chargerWarningText =
+      'Obciążenie 3-fazowe (3×16 A): sama ładowarka mieści się w 25 A na fazę, ale jednoczesna praca Wallboxa 11 kW oraz piekarnika, płyty indukcyjnej lub pompy ciepła może wyłączyć bezpiecznik główny (zalecany moduł dynamicznego równoważenia mocy DLB).';
+  }
+
   return {
     lossFactor,
     lossPct,
@@ -474,7 +498,9 @@ export function calculateEvSession(input: EvSessionInput): EvSessionOutput {
     hoursNeeded,
     sessionCostPln,
     costPer100Km,
-    highPowerWarning: input.chargerKw >= 11,
+    highPowerWarning: chargerWarningKind !== 'none',
+    chargerWarningKind,
+    chargerWarningText,
     g11SessionCostPln,
     savingVsG11Pln,
   };
@@ -491,10 +517,25 @@ export function evaluateBessArbitrageToday(
       ? Number((input.bessCostPln / (input.bessKwh * dod * lfpCycles)).toFixed(2))
       : 0.4;
 
-  const effectiveSpread = input.peakBrutto - input.cheapBrutto / rte;
-  const netProfitPerKwh = Number((effectiveSpread - degradationPerKwh).toFixed(2));
+  const distFee =
+    input.distFeeBrutto ??
+    (input.operatorId
+      ? (OPERATORS[input.operatorId] || OPERATORS.tauron).distFeeBrutto
+      : OPERATORS.tauron.distFeeBrutto);
+  const dynMargin = input.dynMarginBrutto ?? DEFAULT_DYNAMIC_MARGIN_BRUTTO;
+  const gridLossCostRaw = (distFee + dynMargin) * (1 / rte - 1);
+  const gridLossCostPerKwh = Number(gridLossCostRaw.toFixed(2));
+
+  const effectiveSpread =
+    input.peakBrutto - input.cheapBrutto / rte - gridLossCostRaw;
+  const netProfitPerKwh = Number(
+    (effectiveSpread - degradationPerKwh).toFixed(2),
+  );
   const breakEvenSpreadPln = Number(
-    (input.cheapBrutto / rte - input.cheapBrutto + degradationPerKwh).toFixed(2),
+    (
+      (input.cheapBrutto + distFee + dynMargin) * (1 / rte - 1) +
+      degradationPerKwh
+    ).toFixed(2),
   );
   const profitableToChargeFromGrid = netProfitPerKwh > 0.02;
 
@@ -502,24 +543,26 @@ export function evaluateBessArbitrageToday(
     return {
       rtePct: Math.round(rte * 100),
       degradationPerKwh,
+      gridLossCostPerKwh,
       effectiveSpread: Number(effectiveSpread.toFixed(2)),
       netProfitPerKwh,
       breakEvenSpreadPln,
       profitableToChargeFromGrid: true,
       verdictTitle: 'TAK — dziś arbitraż z sieci się opłaca',
-      verdictNote: `Po odjęciu strat falownika (sprawność ${Math.round(rte * 100)}%) i kosztu zużycia ogniw LFP (~${degradationPerKwh.toFixed(2).replace('.', ',')} zł/kWh) zostaje ok. +${netProfitPerKwh.toFixed(2).replace('.', ',')} zł czystego zysku na każdej przepuszczonej kWh.`,
+      verdictNote: `Po odjęciu strat falownika (sprawność ${Math.round(rte * 100)}%), kosztu przesyłu i marży od tych strat (~${gridLossCostPerKwh.toFixed(2).replace('.', ',')} zł/kWh) oraz zużycia ogniw LFP (~${degradationPerKwh.toFixed(2).replace('.', ',')} zł/kWh) zostaje ok. +${netProfitPerKwh.toFixed(2).replace('.', ',')} zł czystego zysku na każdej oddanej kWh.`,
     };
   }
 
   return {
     rtePct: Math.round(rte * 100),
     degradationPerKwh,
+    gridLossCostPerKwh,
     effectiveSpread: Number(effectiveSpread.toFixed(2)),
     netProfitPerKwh,
     breakEvenSpreadPln,
     profitableToChargeFromGrid: false,
     verdictTitle: 'NIE — dziś nie ładuj baterii z sieci',
-    verdictNote: `Dzisiejsza różnica cen jest zbyt mała. Aby pokryć straty falownika (${Math.round(rte * 100)}%) i degradację ogniw LFP (~${degradationPerKwh.toFixed(2).replace('.', ',')} zł/kWh), potrzebny jest spread co najmniej ${breakEvenSpreadPln.toFixed(2).replace('.', ',')} zł/kWh.`,
+    verdictNote: `Dzisiejsza różnica cen jest zbyt mała. Aby pokryć straty falownika (${Math.round(rte * 100)}%), opłatę dystrybucyjną i marżę od tych strat (~${gridLossCostPerKwh.toFixed(2).replace('.', ',')} zł/kWh) oraz degradację ogniw LFP (~${degradationPerKwh.toFixed(2).replace('.', ',')} zł/kWh), potrzebny jest spread co najmniej ${breakEvenSpreadPln.toFixed(2).replace('.', ',')} zł/kWh.`,
   };
 }
 
@@ -869,7 +912,10 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
   const passiveDynamicEnergy = 0.7 * weightedAvg + 0.3 * weightedPeak;
   const dynamicPassiveLossPln = Math.max(
     0,
-    Math.round(estimatedKwh * (passiveDynamicEnergy + op.distFeeBrutto + 0.105 - g11Rate)),
+    Math.round(
+      estimatedKwh *
+        (passiveDynamicEnergy + op.distFeeBrutto + DEFAULT_DYNAMIC_MARGIN_BRUTTO - g11Rate),
+    ),
   );
   const g12SlipLabel =
     g12SlipLossPln > 0
@@ -1138,7 +1184,7 @@ export function estimateBillCheck(input: BillCheckInput): BillCheckOutput {
 
   // Fallback bez profilu 12-miesięcznego (dla wywołań jednostkowych bez monthlyProfile)
   const variableAnnualPln = Math.round(variableMonthlyPln * 12);
-  const dynMargin = 0.06;
+  const dynMargin = DEFAULT_DYNAMIC_MARGIN_BRUTTO;
   const avgFull = Math.max(0.5, input.rollingAvgBrutto + op.distFeeBrutto + dynMargin);
   const spreadFull = Math.max(0, input.rollingPeakBrutto - input.rollingCheapBrutto);
   const spreadFactor = Math.min(1.2, Math.max(0.75, spreadFull / avgFull / 0.32));
@@ -1393,11 +1439,10 @@ export function calculateSeasonalSavings(
 ): SeasonalSavingsOutput {
   const op = OPERATORS[input.operatorId] || OPERATORS.tauron;
   const distFee = op.distFeeBrutto;
-  const dynMargin = 0.06;
+  const dynMargin = DEFAULT_DYNAMIC_MARGIN_BRUTTO;
   const rte = 0.86;
   const evAnnualKwh = (input.evKmPerYear / 100) * 18;
   const pvAnnualKwh = Math.max(0, input.pvKwp) * 950;
-  const g11Rate = op.g11EnergyBrutto + distFee;
   const fixedMonthly = estimateMonthlyFixedFeeBrutto(
     input.operatorId,
     input.houseKwh + evAnnualKwh,
@@ -1405,6 +1450,13 @@ export function calculateSeasonalSavings(
   const fixedAnnualPln = Math.round(fixedMonthly * 12);
 
   const habit = input.habitLevel ?? 'moderate';
+
+  // Rozdzielenie składnika energii czynnej od dystrybucji zmiennej (wymagane przez ustawę o OZE:
+  // depozyt prosumencki w net-billingu może pokryć wyłącznie energię czynną, nigdy dystrybucję).
+  const g12OffEnergy = 0.48;
+  const g12PeakEnergy = 0.76;
+  const g12OffDist = distFee * 0.62;
+  const g12PeakDist = distFee * 1.15;
 
   // Taryfa G12 (bez weekendów: tylko noce i 13:00–15:00)
   const g12OffPeakShare =
@@ -1417,10 +1469,10 @@ export function calculateSeasonalSavings(
         : input.evKmPerYear > 0
           ? 0.52
           : 0.38;
-  const g12OffPeakRate = 0.48 + distFee * 0.62;
-  const g12PeakRate = 0.76 + distFee * 1.15;
-  const g12BlendedRate =
-    g12OffPeakShare * g12OffPeakRate + (1 - g12OffPeakShare) * g12PeakRate;
+  const g12EnergyBlended =
+    g12OffPeakShare * g12OffEnergy + (1 - g12OffPeakShare) * g12PeakEnergy;
+  const g12DistBlended =
+    g12OffPeakShare * g12OffDist + (1 - g12OffPeakShare) * g12PeakDist;
 
   // Taryfa G12w (noce, 13:00–15:00, weekendy i polskie święta ustawowe)
   const g12wOffPeakShare =
@@ -1433,8 +1485,10 @@ export function calculateSeasonalSavings(
         : input.evKmPerYear > 0
           ? 0.68
           : 0.55;
-  const g12wBlendedRate =
-    g12wOffPeakShare * g12OffPeakRate + (1 - g12wOffPeakShare) * g12PeakRate;
+  const g12wEnergyBlended =
+    g12wOffPeakShare * g12OffEnergy + (1 - g12wOffPeakShare) * g12PeakEnergy;
+  const g12wDistBlended =
+    g12wOffPeakShare * g12OffDist + (1 - g12wOffPeakShare) * g12PeakDist;
 
   // Realistyczny udział świadomego przesunięcia zużycia domu w taryfie dynamicznej bez BESS
   const dynShiftShare =
@@ -1452,12 +1506,17 @@ export function calculateSeasonalSavings(
             ? 0.22
             : 0.16;
 
-  let totalG11 = 0;
-  let totalG12 = 0;
-  let totalG12w = 0;
-  let totalDynNoBess = 0;
-  let totalDynWithBess = 0;
-  let totalDynPassive = 0;
+  let annualEnergyG11 = 0;
+  let annualDistG11 = 0;
+  let annualEnergyG12 = 0;
+  let annualDistG12 = 0;
+  let annualEnergyG12w = 0;
+  let annualDistG12w = 0;
+  let annualEnergyDynNoBess = 0;
+  let annualEnergyDynPassive = 0;
+  let annualDistDyn = 0;
+  let annualDistAfterBess = 0;
+  let annualDeposit = 0;
   let totalBessGain = 0;
   let weightedEvCheapSum = 0;
 
@@ -1479,31 +1538,35 @@ export function calculateSeasonalSavings(
     const mPeakBuy = Math.max(0, stats.peakBrutto);
     weightedEvCheapSum += mCheapBuy;
 
-    const mSelfNoBess = Math.min(mTotalLoad, mPvKwh * 0.3);
+    // Bez magazynu energii pasywna autokonsumpcja PV nie może zlikwidować nocnego poboru
+    // (fizyczny sufit ~45% miesięcznego zużycia domu oraz ~30% bieżącej produkcji PV).
+    const mSelfNoBess = Math.min(mTotalLoad * 0.45, mPvKwh * 0.3);
     const mExportNoBess = Math.max(0, mPvKwh - mSelfNoBess);
     const mImportNoBess = Math.max(0, mTotalLoad - mSelfNoBess);
     const mEvShare = mTotalLoad > 0 ? mEvKwh / mTotalLoad : 0;
 
-    const mG11 = Math.max(0, mImportNoBess * g11Rate - mExportNoBess * mSellNetto);
-    const mG12 = Math.max(
-      0,
-      mImportNoBess * g12BlendedRate - mExportNoBess * mSellNetto,
-    );
-    const mG12w = Math.max(
-      0,
-      mImportNoBess * g12wBlendedRate - mExportNoBess * mSellNetto,
-    );
+    // Depozyt prosumencki w net-billingu (współczynnik korekcyjny 1,23 dla godzinowego RCE).
+    const mDeposit = mExportNoBess * mSellNetto * NET_BILLING_DEPOSIT_FACTOR;
+
+    const mEnergyG11 = mImportNoBess * op.g11EnergyBrutto;
+    const mDistG11 = mImportNoBess * distFee;
+    const mG11 = Math.max(0, mEnergyG11 - mDeposit) + mDistG11;
+
+    const mEnergyG12 = mImportNoBess * g12EnergyBlended;
+    const mDistG12 = mImportNoBess * g12DistBlended;
+
+    const mEnergyG12w = mImportNoBess * g12wEnergyBlended;
+    const mDistG12w = mImportNoBess * g12wDistBlended;
 
     const mHouseDynEnergy =
       habit === 'none'
         ? 0.7 * mAvgBuy + 0.3 * mPeakBuy
         : (1 - dynShiftShare) * mAvgBuy + dynShiftShare * mCheapBuy;
-    const mDynNoBess = Math.max(
-      0,
-      mImportNoBess * (1 - mEvShare) * (mHouseDynEnergy + dynMargin + distFee) +
-        mImportNoBess * mEvShare * (mCheapBuy + dynMargin + distFee) -
-        mExportNoBess * mSellNetto,
-    );
+    const mEnergyDynNoBess =
+      mImportNoBess * (1 - mEvShare) * (mHouseDynEnergy + dynMargin) +
+      mImportNoBess * mEvShare * (mCheapBuy + dynMargin);
+    const mDistDyn = mImportNoBess * distFee;
+    const mDynNoBess = Math.max(0, mEnergyDynNoBess - mDeposit) + mDistDyn;
 
     // Z magazynem: dodatkowa autokonsumpcja PV + arbitraż z sieci w danym miesiącu
     const mExtraPvCap = input.bessKwh * 18; // ~18 cykli słonecznych mies. średnio w skali roku
@@ -1512,29 +1575,39 @@ export function calculateSeasonalSavings(
       mExportNoBess * 0.65,
       mExtraPvCap * (pvWeight * 12),
     );
-    const mPvGainPerKwh = Math.max(0, mAvgBuy + dynMargin + distFee - mSellNetto / rte);
+    const mPvGainPerKwh = Math.max(
+      0,
+      mAvgBuy + dynMargin + distFee - (mSellNetto * NET_BILLING_DEPOSIT_FACTOR) / rte,
+    );
     const mPvBessGain = mExtraPvSelf * mPvGainPerKwh;
 
     const mRemainingGrid = Math.max(0, mHouseKwh - mSelfNoBess - mExtraPvSelf);
     const mShiftedKwh = Math.min(mRemainingGrid * 0.72, input.bessKwh * 0.8 * 20);
-    const mArbPerKwh = Math.max(0, mPeakBuy - mCheapBuy / rte);
+    // Pełny wzór arbitrażu z sieci: uwzględnia stratę energii, dystrybucję oraz marżę od strat RTE.
+    const mArbPerKwh = Math.max(
+      0,
+      mPeakBuy + distFee + dynMargin - (mCheapBuy + distFee + dynMargin) / rte,
+    );
     const mBessGain = mShiftedKwh * mArbPerKwh + mPvBessGain;
 
-    const mDynWithBess = Math.max(0, mDynNoBess - mBessGain);
-    const mPassiveDynEnergy = 0.7 * mAvgBuy + 0.3 * mPeakBuy;
-    const mDynPassive = Math.max(
-      0,
-      mImportNoBess * (mPassiveDynEnergy + 0.105 + distFee) -
-        mExportNoBess * mSellNetto -
-        mBessGain,
-    );
+    const mImportAfterBess = Math.max(0, mImportNoBess - mExtraPvSelf);
+    const mDistAfterBess = mImportAfterBess * distFee;
+    const mDynWithBess = Math.max(mDistAfterBess, mDynNoBess - mBessGain);
 
-    totalG11 += mG11;
-    totalG12 += mG12;
-    totalG12w += mG12w;
-    totalDynNoBess += mDynNoBess;
-    totalDynWithBess += mDynWithBess;
-    totalDynPassive += mDynPassive;
+    const mPassiveDynEnergy = 0.7 * mAvgBuy + 0.3 * mPeakBuy;
+    const mEnergyDynPassive = mImportNoBess * (mPassiveDynEnergy + dynMargin);
+
+    annualEnergyG11 += mEnergyG11;
+    annualDistG11 += mDistG11;
+    annualEnergyG12 += mEnergyG12;
+    annualDistG12 += mDistG12;
+    annualEnergyG12w += mEnergyG12w;
+    annualDistG12w += mDistG12w;
+    annualEnergyDynNoBess += mEnergyDynNoBess;
+    annualEnergyDynPassive += mEnergyDynPassive;
+    annualDistDyn += mDistDyn;
+    annualDistAfterBess += mDistAfterBess;
+    annualDeposit += mDeposit;
     totalBessGain += mBessGain;
 
     monthlyBreakdown.push({
@@ -1545,11 +1618,29 @@ export function calculateSeasonalSavings(
     });
   }
 
-  const costG11 = Math.round(totalG11);
-  const costG12 = Math.round(totalG12);
-  const costG12w = Math.round(totalG12w);
-  const costDynamicNoBess = Math.round(totalDynNoBess);
-  const costDynamicWithBess = Math.round(totalDynWithBess);
+  // 12-miesięczne rozliczenie depozytu prosumenckiego: depozyt zeruje max. energię czynną,
+  // opłaty dystrybucyjne za pobraną energię zawsze pozostają do zapłaty.
+  const costG11 = Math.round(
+    Math.max(0, annualEnergyG11 - annualDeposit) + annualDistG11,
+  );
+  const costG12 = Math.round(
+    Math.max(0, annualEnergyG12 - annualDeposit) + annualDistG12,
+  );
+  const costG12w = Math.round(
+    Math.max(0, annualEnergyG12w - annualDeposit) + annualDistG12w,
+  );
+  const costDynamicNoBess = Math.round(
+    Math.max(0, annualEnergyDynNoBess - annualDeposit) + annualDistDyn,
+  );
+  const costDynamicWithBess = Math.round(
+    Math.max(annualDistAfterBess, costDynamicNoBess - totalBessGain),
+  );
+  const totalDynPassive = Math.max(
+    annualDistAfterBess,
+    Math.max(0, annualEnergyDynPassive - annualDeposit) +
+      annualDistDyn -
+      totalBessGain,
+  );
 
   const baseAnnualSavingsPln = costG11 - costDynamicWithBess;
   const conservativeAnnualSavingsPln = Math.round(
@@ -1587,7 +1678,7 @@ export function calculateSeasonalSavings(
       : null;
   const bessLongPaybackWarning =
     bessPaybackYears !== null && bessPaybackYears > 10;
-  const noDisciplineAnnualSavingsPln = Math.round(totalG11 - totalDynPassive);
+  const noDisciplineAnnualSavingsPln = Math.round(costG11 - totalDynPassive);
 
   const avgEvCheap = weightedEvCheapSum / 12;
   const evCostPer100Km = Number(
@@ -1618,6 +1709,57 @@ export function calculateSeasonalSavings(
 
 export type BillTariffType = 'G11' | 'G12' | 'G12w' | 'dynamic';
 
+export type BillEntryKind = 'actual' | 'forecast' | 'settlement';
+
+export interface MeterReadingEstimateInput {
+  startKwh: number;
+  endKwh: number;
+  days: number;
+  operatorId: OperatorId;
+  phases?: 1 | 3;
+}
+
+export interface MeterReadingEstimateOutput {
+  usedKwh: number;
+  dailyKwh: number;
+  monthlyKwh: number;
+  annualKwh: number;
+  estimatedFixedMonthlyPln: number;
+  estimatedMonthlyPln: number;
+  estimatedAnnualPln: number;
+  isShortWindow: boolean;
+}
+
+export function computeMeterReadingEstimate(
+  input: MeterReadingEstimateInput,
+): MeterReadingEstimateOutput {
+  const op = OPERATORS[input.operatorId] || OPERATORS.tauron;
+  const usedKwh = Math.max(0, Number((input.endKwh - input.startKwh).toFixed(1)));
+  const safeDays = Math.max(1, Math.min(366, Math.round(input.days)));
+  const dailyKwh = Number((usedKwh / safeDays).toFixed(2));
+  const annualKwh = Math.round((usedKwh / safeDays) * 365);
+  const monthlyKwh = Math.round(annualKwh / 12);
+  const estimatedFixedMonthlyPln = estimateMonthlyFixedFeeBrutto(
+    input.operatorId,
+    annualKwh,
+    input.phases,
+  );
+  const varRate = op.g11EnergyBrutto + op.distFeeBrutto;
+  const estimatedMonthlyPln = Math.round(
+    (annualKwh * varRate) / 12 + estimatedFixedMonthlyPln,
+  );
+  return {
+    usedKwh,
+    dailyKwh,
+    monthlyKwh,
+    annualKwh,
+    estimatedFixedMonthlyPln,
+    estimatedMonthlyPln,
+    estimatedAnnualPln: estimatedMonthlyPln * 12,
+    isShortWindow: safeDays < 14,
+  };
+}
+
 export interface UserBillEntry {
   id: string;
   period: string;
@@ -1626,10 +1768,17 @@ export interface UserBillEntry {
   tariff: BillTariffType;
   /** Liczba miesięcy objętych fakturą (domyślnie 1; 2 dla dwumiesięcznej, 6 dla półrocznej prognozy). */
   monthsCount?: 1 | 2 | 6 | 12;
+  /** Typ faktury: rzeczywisty odczyt, prognoza (zaliczka) lub rozliczenie z wyrównaniem. */
+  entryKind?: BillEntryKind;
 }
 
 export interface UserBillsAnalysis {
   billCount: number;
+  actualBillCount: number;
+  nonActualBillCount: number;
+  excludedFromRateCount: number;
+  hasAnomalyRate: boolean;
+  onlyForecasts: boolean;
   totalMonths: number;
   totalKwh: number;
   totalPln: number;
@@ -1672,6 +1821,11 @@ export function analyzeUserBills(
   if (valid.length === 0) {
     return {
       billCount: 0,
+      actualBillCount: 0,
+      nonActualBillCount: 0,
+      excludedFromRateCount: 0,
+      hasAnomalyRate: false,
+      onlyForecasts: false,
       totalMonths: 0,
       totalKwh: 0,
       totalPln: 0,
@@ -1696,13 +1850,20 @@ export function analyzeUserBills(
       ? entry.monthsCount
       : 1;
 
+  const actualBills = valid.filter((b) => (b.entryKind ?? 'actual') === 'actual');
+  const nonActualBills = valid.filter((b) => (b.entryKind ?? 'actual') !== 'actual');
+  const onlyForecasts = actualBills.length === 0 && nonActualBills.length > 0;
+  const analyzed = actualBills.length > 0 ? actualBills : valid;
+  const excludedFromRateCount = actualBills.length > 0 ? nonActualBills.length : 0;
+
   const billCount = valid.length;
-  const totalMonths = valid.reduce((acc, item) => acc + monthsOf(item), 0);
+  const analyzedCount = analyzed.length;
+  const totalMonths = analyzed.reduce((acc, item) => acc + monthsOf(item), 0);
   const totalKwh = Number(
-    valid.reduce((acc, item) => acc + item.kwh, 0).toFixed(1),
+    analyzed.reduce((acc, item) => acc + item.kwh, 0).toFixed(1),
   );
   const totalPln = Number(
-    valid.reduce((acc, item) => acc + item.amountPln, 0).toFixed(2),
+    analyzed.reduce((acc, item) => acc + item.amountPln, 0).toFixed(2),
   );
   const effectiveRatePerKwh = Number((totalPln / totalKwh).toFixed(2));
   const diffVsReferencePct = Math.round(
@@ -1728,11 +1889,19 @@ export function analyzeUserBills(
     Math.max(0, (totalPln - totalEstimatedFixed) / totalKwh).toFixed(2),
   );
 
+  const hasAnomalyRate =
+    effectiveRatePerKwh < 0.7 ||
+    effectiveRatePerKwh > 2.2 ||
+    analyzed.some((b) => {
+      const r = b.amountPln / b.kwh;
+      return r < 0.65 || r > 2.3;
+    });
+
   let trendPct: number | null = null;
-  if (billCount >= 2) {
-    const latest = valid[valid.length - 1];
+  if (analyzedCount >= 2) {
+    const latest = analyzed[analyzed.length - 1];
     const latestMonthlyKwh = latest.kwh / monthsOf(latest);
-    const earlier = valid.slice(0, -1);
+    const earlier = analyzed.slice(0, -1);
     const earlierMonths = earlier.reduce((acc, item) => acc + monthsOf(item), 0);
     const earlierKwh = earlier.reduce((acc, item) => acc + item.kwh, 0);
     const earlierMeanMonthlyKwh = earlierKwh / Math.max(earlierMonths, 1);
@@ -1744,8 +1913,23 @@ export function analyzeUserBills(
   }
 
   const insights: string[] = [];
+  if (onlyForecasts) {
+    insights.push(
+      'Wszystkie wpisane pozycje to prognozy lub rozliczenia wyrównawcze — nie podejmuj na ich podstawie decyzji o zmianie taryfy. Dodaj fakturę z rzeczywistego odczytu albo policz zużycie z 2 stanów licznika.',
+    );
+  }
+  if (excludedFromRateCount > 0) {
+    insights.push(
+      `Pominięto ${excludedFromRateCount} ${excludedFromRateCount === 1 ? 'wpis prognozowany/wyrównawczy' : 'wpisy prognozowane/wyrównawcze'} w wyliczeniu średniej stawki zł/kWh — zachowano je w historii.`,
+    );
+  }
+
   const fixedNote = `szacowane opłaty stałe (abonament, sieciowa stała, mocowa URE) to ok. ${estimatedFixedMonthlyPln.toFixed(0)} zł/mies.`;
-  if (diffVsEffectiveReferencePct > 8) {
+  if (hasAnomalyRate) {
+    insights.push(
+      `Wyliczona stawka (${effectiveRatePerKwh.toFixed(2).replace('.', ',')} zł/kWh) wykracza poza typowy zakres taryf G w Polsce — prawdopodobnie wpis zawiera dopłatę wyrównawczą, nadpłatę albo błędny okres rozliczeniowy. Nie podejmuj na tej podstawie decyzji o taryfie.`,
+    );
+  } else if (diffVsEffectiveReferencePct > 8) {
     insights.push(
       `Twoja efektywna stawka (${effectiveRatePerKwh.toFixed(2).replace('.', ',')} zł/kWh) jest o +${diffVsEffectiveReferencePct}% wyższa niż pełna referencyjna G11 dla ${op.name} (${effectiveReferenceRatePerKwh.toFixed(2).replace('.', ',')} zł/kWh ze stałymi; ${fixedNote}). Warto sprawdzić na fakturze ewentualną opłatę handlową.`,
     );
@@ -1760,17 +1944,18 @@ export function analyzeUserBills(
   }
 
   if (trendPct !== null) {
+    const latestAnalyzed = analyzed[analyzed.length - 1];
     if (trendPct >= 10) {
       insights.push(
-        `Ostatni wpis (${valid[valid.length - 1].period}) wykazuje zużycie miesięczne wyższe o +${trendPct}% względem średniej z poprzednich okresów — typowe przy sezonie grzewczym lub dodatkowym urządzeniu.`,
+        `Ostatni wpis (${latestAnalyzed.period}) wykazuje zużycie miesięczne wyższe o +${trendPct}% względem średniej z poprzednich okresów — typowe przy sezonie grzewczym lub dodatkowym urządzeniu.`,
       );
     } else if (trendPct <= -10) {
       insights.push(
-        `Ostatni wpis (${valid[valid.length - 1].period}) wykazuje spadek zużycia miesięcznego o ${trendPct}% względem średniej z poprzednich okresów.`,
+        `Ostatni wpis (${latestAnalyzed.period}) wykazuje spadek zużycia miesięcznego o ${trendPct}% względem średniej z poprzednich okresów.`,
       );
     } else {
       insights.push(
-        `Zużycie miesięczne w ostatnim okresie (${valid[valid.length - 1].period}) jest stabilne (${trendPct > 0 ? `+${trendPct}%` : `${trendPct}%`} względem wcześniejszej średniej).`,
+        `Zużycie miesięczne w ostatnim okresie (${latestAnalyzed.period}) jest stabilne (${trendPct > 0 ? `+${trendPct}%` : `${trendPct}%`} względem wcześniejszej średniej).`,
       );
     }
   }
@@ -1791,6 +1976,11 @@ export function analyzeUserBills(
 
   return {
     billCount,
+    actualBillCount: actualBills.length,
+    nonActualBillCount: nonActualBills.length,
+    excludedFromRateCount,
+    hasAnomalyRate,
+    onlyForecasts,
     totalMonths,
     totalKwh,
     totalPln,

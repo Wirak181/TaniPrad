@@ -1,15 +1,17 @@
 'use client';
 
 import { useEffect, useState, type ChangeEvent, type FormEvent, type RefObject } from 'react';
-import type {
-  UserBillsAnalysis,
-  BillTariffType,
-  OperatorInfo,
-  UserBillEntry,
+import {
+  computeMeterReadingEstimate,
+  type BillEntryKind,
+  type BillTariffType,
+  type OperatorInfo,
+  type UserBillEntry,
+  type UserBillsAnalysis,
 } from '@/lib/energy';
 import type { MeterCsvProfile } from '@/lib/meterCsv';
 import type { SeoPageConfig } from '@/lib/seo';
-import { UndoIcon } from '../../Icons';
+import { ChevronDownIcon, UndoIcon } from '../../Icons';
 import { NextStepBar } from '../NextStepBar';
 import { fmtPln } from '../formatters';
 import {
@@ -48,6 +50,8 @@ interface BillsViewProps {
   onChangeBillTariff: (v: BillTariffType) => void;
   billMonthsCount: 1 | 2 | 6 | 12;
   onChangeBillMonths: (v: 1 | 2 | 6 | 12) => void;
+  billEntryKind: BillEntryKind;
+  onChangeBillEntryKind: (v: BillEntryKind) => void;
   billsChartMode: BillsChartMode;
   onChangeBillsChartMode: (m: BillsChartMode) => void;
   billsNotice: BillsNotice | null;
@@ -55,6 +59,7 @@ interface BillsViewProps {
   pendingImport: PendingBillsImport | null;
   importInputRef: RefObject<HTMLInputElement | null>;
   onAddBill: (e: FormEvent<HTMLFormElement>) => void;
+  onAddDirectBill: (entry: Omit<UserBillEntry, 'id'>) => void;
   onDeleteBill: (id: string) => void;
   onLoadSampleBills: () => void;
   onClearBills: () => void;
@@ -91,6 +96,8 @@ export function BillsView({
   onChangeBillTariff,
   billMonthsCount,
   onChangeBillMonths,
+  billEntryKind,
+  onChangeBillEntryKind,
   billsChartMode,
   onChangeBillsChartMode,
   billsNotice,
@@ -98,6 +105,7 @@ export function BillsView({
   pendingImport,
   importInputRef,
   onAddBill,
+  onAddDirectBill,
   onDeleteBill,
   onLoadSampleBills,
   onClearBills,
@@ -115,6 +123,34 @@ export function BillsView({
 }: BillsViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [hasSavedMeterProfile, setHasSavedMeterProfile] = useState(false);
+  const [meterCalcOpen, setMeterCalcOpen] = useState(false);
+  const [meterStartInput, setMeterStartInput] = useState('');
+  const [meterEndInput, setMeterEndInput] = useState('');
+  const [meterDaysInput, setMeterDaysInput] = useState('30');
+  const [meterPhases, setMeterPhases] = useState<1 | 3>(1);
+
+  const parsedMeterStart = Number(meterStartInput.replace(',', '.'));
+  const parsedMeterEnd = Number(meterEndInput.replace(',', '.'));
+  const parsedMeterDays = Number(meterDaysInput.replace(',', '.'));
+  const meterCalcReady =
+    meterStartInput.trim() !== '' &&
+    meterEndInput.trim() !== '' &&
+    Number.isFinite(parsedMeterStart) &&
+    Number.isFinite(parsedMeterEnd) &&
+    Number.isFinite(parsedMeterDays) &&
+    parsedMeterStart >= 0 &&
+    parsedMeterEnd > parsedMeterStart &&
+    parsedMeterDays >= 1 &&
+    parsedMeterDays <= 366;
+  const meterEstimate = meterCalcReady
+    ? computeMeterReadingEstimate({
+        startKwh: parsedMeterStart,
+        endKwh: parsedMeterEnd,
+        days: parsedMeterDays,
+        operatorId: operator.id,
+        phases: meterPhases,
+      })
+    : null;
 
   useEffect(() => {
     if (sortedBills.length === 0) setConfirmClear(false);
@@ -130,7 +166,7 @@ export function BillsView({
     <>
       <header className="hero-header">
         <div className="hero-eyebrow">
-          REJESTR LOKALNY (LOCALSTORAGE) · {operator.name}
+          PRYWATNE RACHUNKI (TYLKO W TWOJEJ PRZEGLĄDARCE) · {operator.name}
         </div>
         <h1>
           {page.defaultTab === 'bills'
@@ -185,9 +221,11 @@ export function BillsView({
             <h2 className="section-heading">Dodaj rachunek</h2>
             <p className="section-sub">
               Wpisuj faktury z rzeczywistego odczytu licznika (bez numeru
-              klienta, adresu ani PPE). Unikaj samych prognoz i wyrównań —
-              potrafią zawyżyć stawkę za kWh i skłonić do pochopnej zmiany
-              taryfy.
+              klienta, adresu ani PPE). Na fakturze szukaj tabeli „Rozliczenie
+              energii czynnej” i zużycia w kWh (sama kwota przelewu z blankietu
+              prognozowanego nie pokazuje realnego zużycia). Unikaj samych
+              prognoz i wyrównań — potrafią zawyżyć stawkę za kWh i skłonić do
+              pochopnej zmiany taryfy.
             </p>
           </div>
           <button type="button" className="btn-ghost" onClick={onLoadSampleBills}>
@@ -273,14 +311,166 @@ export function BillsView({
             >
               <option value={1}>1 miesiąc</option>
               <option value={2}>2 miesiące</option>
-              <option value={6}>6 miesięcy (prognoza)</option>
-              <option value={12}>12 miesięcy (rozliczenie)</option>
+              <option value={6}>6 miesięcy</option>
+              <option value={12}>12 miesięcy</option>
             </select>
           </div>
-          <button type="submit" className="btn-primary">
-            Dodaj
-          </button>
+          <div>
+            <label htmlFor="bill-kind" className="field-label">
+              Rodzaj faktury
+            </label>
+            <select
+              id="bill-kind"
+              value={billEntryKind}
+              onChange={(e) =>
+                onChangeBillEntryKind(e.target.value as BillEntryKind)
+              }
+            >
+              <option value="actual">Odczyt rzeczywisty</option>
+              <option value="forecast">Prognoza (zaliczka)</option>
+              <option value="settlement">Rozliczenie (wyrównanie)</option>
+            </select>
+          </div>
+          <div className="bills-form-actions">
+            <button type="submit" className="btn-primary">
+              Dodaj
+            </button>
+          </div>
         </form>
+
+        <div className="meter-reading-box">
+          <button
+            type="button"
+            className="meter-reading-toggle"
+            aria-expanded={meterCalcOpen}
+            onClick={() => setMeterCalcOpen((v) => !v)}
+          >
+            <span>
+              Masz same prognozy? Policz realne zużycie z 2 stanów licznika
+            </span>
+            <ChevronDownIcon size={14} />
+          </button>
+          {meterCalcOpen && (
+            <div className="meter-reading-body">
+              <div className="meter-reading-grid">
+                <div>
+                  <label htmlFor="meter-start" className="field-label">
+                    Stan początkowy (kWh)
+                  </label>
+                  <input
+                    id="meter-start"
+                    className="bills-input tabular"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.1"
+                    placeholder="np. 12450"
+                    value={meterStartInput}
+                    onChange={(e) => setMeterStartInput(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="meter-end" className="field-label">
+                    Stan końcowy (kWh)
+                  </label>
+                  <input
+                    id="meter-end"
+                    className="bills-input tabular"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.1"
+                    placeholder="np. 12630"
+                    value={meterEndInput}
+                    onChange={(e) => setMeterEndInput(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="meter-days" className="field-label">
+                    Liczba dni
+                  </label>
+                  <input
+                    id="meter-days"
+                    className="bills-input tabular"
+                    type="number"
+                    inputMode="numeric"
+                    min="1"
+                    max="366"
+                    step="1"
+                    value={meterDaysInput}
+                    onChange={(e) => setMeterDaysInput(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <span className="field-label">Przyłącze</span>
+                  <div
+                    className="seg-group"
+                    role="group"
+                    aria-label="Liczba faz przyłącza"
+                  >
+                    <button
+                      type="button"
+                      className={`seg-btn ${meterPhases === 1 ? 'active' : ''}`}
+                      onClick={() => setMeterPhases(1)}
+                    >
+                      1-fazowe (zwykłe gniazdka / mieszkanie)
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${meterPhases === 3 ? 'active' : ''}`}
+                      onClick={() => setMeterPhases(3)}
+                    >
+                      3-fazowe (z siłą / dom)
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {meterEstimate ? (
+                <div className="meter-reading-result" aria-live="polite">
+                  <div className="meter-reading-metrics tabular">
+                    <span>
+                      Zużycie: <strong>{meterEstimate.usedKwh.toLocaleString('pl-PL')} kWh</strong> w {Math.round(parsedMeterDays)} dni ({meterEstimate.dailyKwh.toFixed(2).replace('.', ',')} kWh/dobę)
+                    </span>
+                    <span>
+                      Szac. miesięcznie: <strong>{meterEstimate.monthlyKwh.toLocaleString('pl-PL')} kWh</strong> · ok. <strong>{meterEstimate.estimatedMonthlyPln.toLocaleString('pl-PL')} zł/mies.</strong> (z opł. stałymi ~{Math.round(meterEstimate.estimatedFixedMonthlyPln)} zł)
+                    </span>
+                    <span>
+                      Szac. rocznie: <strong>{meterEstimate.annualKwh.toLocaleString('pl-PL')} kWh/rok</strong>
+                    </span>
+                  </div>
+                  {meterEstimate.isShortWindow && (
+                    <p className="field-error-note">
+                      Okres poniżej 14 dni bywa mylący — najlepiej spisać licznik po 30 dniach.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => {
+                      onAddDirectBill({
+                        period: billPeriod,
+                        kwh: Math.max(1, meterEstimate.monthlyKwh),
+                        amountPln: Math.max(1, meterEstimate.estimatedMonthlyPln),
+                        tariff: billTariff,
+                        monthsCount: 1,
+                        entryKind: 'actual',
+                      });
+                    }}
+                  >
+                    Zapisz jako odczyt w historii
+                  </button>
+                </div>
+              ) : (
+                meterStartInput.trim() !== '' &&
+                meterEndInput.trim() !== '' && (
+                  <p className="field-error-note">
+                    Stan końcowy musi być większy niż początkowy, a liczba dni z zakresu 1–366.
+                  </p>
+                )
+              )}
+            </div>
+          )}
+        </div>
 
         {billsNotice && (
           <div
@@ -335,6 +525,14 @@ export function BillsView({
           </div>
         ) : (
           <>
+            {(billsAnalysis.onlyForecasts || billsAnalysis.hasAnomalyRate) && (
+              <div className="accent-note warn" role="alert" style={{ marginTop: '0.75rem' }}>
+                {billsAnalysis.onlyForecasts
+                  ? 'Wszystkie wpisane pozycje to prognozy lub rozliczenia wyrównawcze — nie zmieniaj taryfy na ich podstawie. Dodaj fakturę z rzeczywistego odczytu albo użyj kalkulatora z 2 stanów licznika powyżej.'
+                  : `Uwaga: średnia stawka (${fmtPln(billsAnalysis.effectiveRatePerKwh)}/kWh) wygląda na fakturę z nadpłatą/dopłatą wyrównawczą lub błędny okres — sprawdź dane przed decyzją o taryfie.`}
+              </div>
+            )}
+
             <p className="section-sub tabular">
               Zmienna G11: {fmtPln(billsAnalysis.operatorReferenceRate)}/kWh · opłaty
               stałe: ~{billsAnalysis.estimatedFixedMonthlyPln.toFixed(0)} zł/mies. ·
@@ -488,6 +686,7 @@ export function BillsView({
               <thead>
                 <tr>
                   <th>Okres</th>
+                  <th>Typ</th>
                   <th className="num">Zużycie</th>
                   <th className="num">Kwota</th>
                   <th className="num">Realna stawka</th>
@@ -498,11 +697,25 @@ export function BillsView({
               <tbody>
                 {sortedBills.map((b) => {
                   const rate = b.amountPln / b.kwh;
+                  const kind = b.entryKind ?? 'actual';
+                  const kindLabel =
+                    kind === 'forecast'
+                      ? 'Prognoza'
+                      : kind === 'settlement'
+                        ? 'Wyrównanie'
+                        : 'Odczyt';
                   return (
                     <tr key={b.id}>
                       <td className="mono">
                         {b.period}
                         {(b.monthsCount ?? 1) > 1 ? ` (${b.monthsCount}m)` : ''}
+                      </td>
+                      <td>
+                        <span
+                          className={`bill-kind-badge ${kind !== 'actual' ? 'is-non-actual' : ''}`}
+                        >
+                          {kindLabel}
+                        </span>
                       </td>
                       <td className="num">
                         {b.kwh.toLocaleString('pl-PL')} kWh

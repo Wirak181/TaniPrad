@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  DEFAULT_DYNAMIC_MARGIN_BRUTTO,
   POLISH_LOAD_MONTHLY_WEIGHTS,
   POLISH_PV_MONTHLY_WEIGHTS,
   aggregateQuarterHoursToHourly,
@@ -16,6 +17,7 @@ import {
   isG12wOffPeakDay,
   parseQuarterHours,
 } from '../src/lib/energy.ts';
+import { BASELINE_DYNAMIC_MARGIN_BRUTTO } from '../src/lib/offers.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -39,7 +41,28 @@ test('Audit #1: Fizyka strat ładowarki EV (OBC) i ostrzeżenie 11 kW', () => {
     `Pobór z sieci 2,3 kW (${slow.gridKwh}) musi być większy niż 11 kW (${fast.gridKwh})`,
   );
   assert.equal(slow.highPowerWarning, false);
+  assert.equal(slow.chargerWarningKind, 'none');
   assert.equal(fast.highPowerWarning, true);
+  assert.equal(fast.chargerWarningKind, 'three_phase_16a');
+
+  const single32 = calculateEvSession({
+    chargerKw: 7.4,
+    needKwh: 25,
+    window: win,
+    operatorId: 'tauron',
+  });
+  assert.equal(single32.highPowerWarning, true);
+  assert.equal(single32.chargerWarningKind, 'single_phase_32a');
+  assert.ok(single32.chargerWarningText?.includes('32 A'));
+
+  const single16 = calculateEvSession({
+    chargerKw: 3.7,
+    needKwh: 25,
+    window: win,
+    operatorId: 'tauron',
+  });
+  assert.equal(single16.highPowerWarning, false);
+  assert.equal(single16.chargerWarningKind, 'none');
 });
 
 test('Audit #2: Ekonomia BESS (LCOS + RTE 86% + degradacja LFP)', () => {
@@ -177,4 +200,58 @@ test('Audit #8: Analizator rachunków Local-First (analyzeUserBills)', () => {
   assert.equal(res.projectedAnnualPln, 3168);
   assert.equal(res.trendPct, 30);
   assert.ok(res.insights.length >= 2);
+});
+
+test('Audit #9 (M1): Arbitraż BESS uwzględnia koszt dystrybucji i marży na stratach RTE', () => {
+  const energa = evaluateBessArbitrageToday({
+    cheapBrutto: 0.3,
+    peakBrutto: 0.9,
+    bessKwh: 10,
+    bessCostPln: 18000,
+    operatorId: 'energa',
+  });
+  const eon = evaluateBessArbitrageToday({
+    cheapBrutto: 0.3,
+    peakBrutto: 0.9,
+    bessKwh: 10,
+    bessCostPln: 18000,
+    operatorId: 'eon',
+  });
+  assert.ok(energa.gridLossCostPerKwh > 0);
+  assert.ok(eon.gridLossCostPerKwh > 0);
+  assert.ok(energa.breakEvenSpreadPln >= eon.breakEvenSpreadPln);
+  assert.ok(energa.netProfitPerKwh <= eon.netProfitPerKwh);
+
+  // Przy spreadzie 0,60 zł (0,30 -> 0,90) sam stary wzór bez przesyłu na stratach dawałby zysk;
+  // pełny model fizyczny (RTE 86% + przesył/marża na stratach + degradacja LFP ~0,50) mówi NIE.
+  assert.equal(energa.profitableToChargeFromGrid, false);
+});
+
+test('Audit #10 (M1): Net-billing — depozyt prosumencki (1,23) nigdy nie zeruje opłaty dystrybucyjnej', () => {
+  const profilePath = path.resolve(__dirname, '..', 'src', 'data', 'pse-12m-profile.json');
+  const profile = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
+
+  const out = calculateSeasonalSavings(
+    {
+      operatorId: 'tauron',
+      houseKwh: 2000,
+      pvKwp: 15,
+      bessKwh: 0,
+      bessCostPln: 0,
+      evKmPerYear: 0,
+    },
+    profile.months,
+  );
+  // Fizyczny próg dystrybucji: bez BESS min. 55% poboru (1 100 kWh * 0,43 zł/kWh = 473 zł)
+  // w G11, plus wyższe wartości w G12/G12w/dynamicznej w zimowych miesiącach (import > 55%).
+  const minG11DistPln = 2000 * 0.55 * 0.43;
+  assert.ok(out.costG11 >= minG11DistPln, `costG11 zbyt niski (wyzerował dystrybucję?): ${out.costG11}`);
+  assert.ok(out.costG12 >= 400, `costG12 zbyt niski: ${out.costG12}`);
+  assert.ok(out.costG12w >= 380, `costG12w zbyt niski: ${out.costG12w}`);
+  assert.ok(out.costDynamicNoBess >= minG11DistPln, `costDynamicNoBess zbyt niski: ${out.costDynamicNoBess}`);
+});
+
+test('Audit #11 (M1): Jednolita rynkowa marża dynamiczna (0,10 zł/kWh) w energy.ts i offers.ts', () => {
+  assert.equal(DEFAULT_DYNAMIC_MARGIN_BRUTTO, 0.1);
+  assert.equal(BASELINE_DYNAMIC_MARGIN_BRUTTO, DEFAULT_DYNAMIC_MARGIN_BRUTTO);
 });

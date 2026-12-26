@@ -72,6 +72,17 @@ interface ApplianceAuditPanelProps {
   onSwitchToSchedule: () => void;
 }
 
+function sortStableByPotential(
+  a: HomeAuditResult['items'][number],
+  b: HomeAuditResult['items'][number],
+) {
+  return (
+    computeApplianceAnnualKwh(b.spec, b.state) -
+      computeApplianceAnnualKwh(a.spec, a.state) ||
+    a.spec.name.localeCompare(b.spec.name, 'pl')
+  );
+}
+
 export function ApplianceAuditPanel({
   operatorId,
   audit,
@@ -168,26 +179,63 @@ export function ApplianceAuditPanel({
 
   const showWizard = !completedWizard || editingWizard;
 
+  const [pinnedOrderIds, setPinnedOrderIds] = useState<ApplianceId[]>(() =>
+    [...audit.items].sort(sortStableByPotential).map((i) => i.spec.id),
+  );
+  const prevShowWizardRef = useRef(showWizard);
+  const prevPresetIdRef = useRef(presetId);
+
+  function resyncOrder(itemsList = audit.items) {
+    setPinnedOrderIds(
+      [...itemsList].sort(sortStableByPotential).map((i) => i.spec.id),
+    );
+  }
+
+  useEffect(() => {
+    const finishedWizard = prevShowWizardRef.current && !showWizard;
+    const presetSwitched =
+      prevPresetIdRef.current !== presetId && presetId !== 'custom';
+    prevShowWizardRef.current = showWizard;
+    prevPresetIdRef.current = presetId;
+    if (finishedWizard || presetSwitched) {
+      setPinnedOrderIds(
+        [...audit.items].sort(sortStableByPotential).map((i) => i.spec.id),
+      );
+    }
+  }, [showWizard, presetId, audit.items]);
+
   const rawItems = useMemo(
     () => audit.items.map((i) => i.state),
     [audit.items],
   );
 
-  const sortStableByPotential = (
+  const orderIndex = useMemo(
+    () => new Map(pinnedOrderIds.map((id, idx) => [id, idx])),
+    [pinnedOrderIds],
+  );
+
+  const comparePinned = (
     a: HomeAuditResult['items'][number],
     b: HomeAuditResult['items'][number],
   ) =>
-    computeApplianceAnnualKwh(b.spec, b.state) -
-      computeApplianceAnnualKwh(a.spec, a.state) ||
+    (orderIndex.get(a.spec.id) ?? Number.MAX_SAFE_INTEGER) -
+      (orderIndex.get(b.spec.id) ?? Number.MAX_SAFE_INTEGER) ||
     a.spec.name.localeCompare(b.spec.name, 'pl');
 
-  const activeAndTouchedSorted = useMemo(
+  const activeAndTouchedOrdered = useMemo(
     () =>
       audit.items
         .filter((i) => i.state.enabled || sessionTouchedIds.has(i.spec.id))
-        .sort(sortStableByPotential),
-    [audit.items, sessionTouchedIds],
+        .sort(comparePinned),
+    [audit.items, sessionTouchedIds, orderIndex],
   );
+
+  const isOrderDrifted = useMemo(() => {
+    const activeOnly = activeAndTouchedOrdered.filter((i) => i.state.enabled);
+    if (activeOnly.length < 2) return false;
+    const byCost = [...activeOnly].sort(sortStableByPotential);
+    return activeOnly.some((item, idx) => item.spec.id !== byCost[idx].spec.id);
+  }, [activeAndTouchedOrdered]);
 
   const displayedRows = useMemo(() => {
     const q = searchQuery.trim();
@@ -197,24 +245,36 @@ export function ApplianceAuditPanel({
       );
       return audit.items
         .filter((i) => ids.has(i.spec.id))
-        .sort(sortStableByPotential);
+        .sort(comparePinned);
     }
     if (showFullCatalog) {
-      return [...audit.items].sort(sortStableByPotential);
+      return [...audit.items].sort(comparePinned);
     }
-    return showAllActive
-      ? activeAndTouchedSorted
-      : activeAndTouchedSorted.slice(0, 5);
+    if (showAllActive) return activeAndTouchedOrdered;
+    const pinnedSet = new Set(
+      activeAndTouchedOrdered.slice(0, 5).map((i) => i.spec.id),
+    );
+    return activeAndTouchedOrdered.filter(
+      (i) =>
+        pinnedSet.has(i.spec.id) ||
+        expandedIds.has(i.spec.id) ||
+        sessionTouchedIds.has(i.spec.id),
+    );
   }, [
     audit.items,
-    activeAndTouchedSorted,
+    activeAndTouchedOrdered,
     searchQuery,
     showAllActive,
     showFullCatalog,
     survey.housing,
+    expandedIds,
+    sessionTouchedIds,
+    orderIndex,
   ]);
 
-  const hiddenActiveCount = Math.max(0, activeAndTouchedSorted.length - 5);
+  const hiddenActiveCount = showAllActive
+    ? Math.max(0, activeAndTouchedOrdered.length - 5)
+    : Math.max(0, activeAndTouchedOrdered.length - displayedRows.length);
 
   function handleToggleAppliance(id: ApplianceId) {
     setSessionTouchedIds((prev) => {
@@ -704,7 +764,8 @@ export function ApplianceAuditPanel({
                 niższe niż Twoja faktura ({Math.round(audit.totalMonthlyPln)} zł
                 z {Math.round(audit.calibration.targetMonthlyPln)} zł, w tym{' '}
                 {Math.round(audit.fixedMonthlyPln)} zł opłat stałych) — sprawdź,
-                czy w domu nie działa jeszcze:
+                czy w domu nie działa jeszcze (rozbieżność może też wynikać z
+                faktury prognozowanej zamiast rzeczywistego odczytu licznika):
                 <div className="audit-culprits-wrap">
                   {audit.calibration.hiddenCulprits.map((c) => (
                     <div key={c.id} className="audit-culprit-btn-row">
@@ -739,7 +800,8 @@ export function ApplianceAuditPanel({
                     audit.calibration.targetMonthlyPln - audit.fixedMonthlyPln,
                   ),
                 )}{' '}
-                zł/mies.
+                zł/mies. Rozbieżność może też wynikać z faktury prognozowanej
+                (zaliczki) zamiast rzeczywistego odczytu licznika.
                 <div className="audit-cal-fit-row">
                   <button
                     type="button"
@@ -812,6 +874,15 @@ export function ApplianceAuditPanel({
             Twoje urządzenia ({audit.enabledItems.length} aktywnych)
           </div>
           <div className="audit-group-actions">
+            {isOrderDrifted && searchQuery.trim().length < 2 && (
+              <button
+                type="button"
+                className="text-link-btn"
+                onClick={() => resyncOrder()}
+              >
+                Ułóż od najdroższych
+              </button>
+            )}
             <button
               type="button"
               className="text-link-btn"
@@ -911,7 +982,7 @@ export function ApplianceAuditPanel({
             >
               {showAllActive
                 ? 'Pokaż tylko TOP 5'
-                : `Pokaż pozostałe aktywne (${hiddenActiveCount})`}
+                : `Pokaż i dostosuj pozostałe (${hiddenActiveCount})`}
             </button>
           </div>
         )}

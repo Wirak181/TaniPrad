@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import {
   formatApplianceUsageSummary,
+  formatUsageNumber,
   type ApplianceAgeTier,
   type ApplianceId,
   type ApplianceSpec,
@@ -107,7 +108,7 @@ export function ApplianceRow({
             </div>
           </div>
 
-          {spec.minUsage !== spec.maxUsage && (
+          {spec.minUsage !== spec.maxUsage ? (
             <div className="audit-drawer-block">
               <span className="audit-drawer-label">
                 Użycie: {spec.unitLabel}
@@ -127,7 +128,7 @@ export function ApplianceRow({
                 >
                   −
                 </button>
-                <span className="audit-stepper-val tabular">{state.usage} {spec.unitLabel.split(' ')[0]}</span>
+                <span className="audit-stepper-val tabular">{formatUsageNumber(state.usage)} {spec.unitLabel.split(' ')[0]}</span>
                 <button
                   type="button"
                   className="audit-stepper-btn"
@@ -143,6 +144,15 @@ export function ApplianceRow({
                   +
                 </button>
               </div>
+            </div>
+          ) : (
+            <div className="audit-drawer-block">
+              <span className="audit-drawer-label">
+                Skala: {spec.unitLabel}
+              </span>
+              <span className="audit-drawer-hint">
+                Zmień wariant obok albo wpisz własne kWh/rok.
+              </span>
             </div>
           )}
 

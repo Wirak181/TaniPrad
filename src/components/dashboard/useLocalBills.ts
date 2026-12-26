@@ -4,6 +4,7 @@ import type { ChangeEvent, FormEvent } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   analyzeUserBills,
+  type BillEntryKind,
   type BillTariffType,
   type OperatorId,
   type UserBillEntry,
@@ -46,6 +47,7 @@ export function useLocalBills(operatorId: OperatorId, todayDate: string) {
   const [billAmountInput, setBillAmountInput] = useState('365');
   const [billTariff, setBillTariff] = useState<BillTariffType>('G11');
   const [billMonthsCount, setBillMonthsCount] = useState<1 | 2 | 6 | 12>(1);
+  const [billEntryKind, setBillEntryKind] = useState<BillEntryKind>('actual');
   const [billsChartMode, setBillsChartMode] = useState<BillsChartMode>('monthly');
   const [billsNotice, setBillsNotice] = useState<BillsNotice | null>(null);
   const [billsUndo, setBillsUndo] = useState<BillsUndoState | null>(null);
@@ -161,6 +163,7 @@ export function useLocalBills(operatorId: OperatorId, todayDate: string) {
       amountPln: Number(amountPln.toFixed(2)),
       tariff: billTariff,
       monthsCount: billMonthsCount,
+      entryKind: billEntryKind,
     };
     const periodAlreadyExists = bills.some((item) => item.period === period);
     setBills((prev) => [...prev, entry]);
@@ -173,6 +176,27 @@ export function useLocalBills(operatorId: OperatorId, todayDate: string) {
           }
         : {
             text: `Zapisano rachunek za okres ${period} wyłącznie w pamięci tej przeglądarki.`,
+            tone: 'ok',
+          },
+    );
+  }
+
+  function addDirectBill(entryInput: Omit<UserBillEntry, 'id'>) {
+    const entry: UserBillEntry = {
+      ...entryInput,
+      id: `bill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    };
+    const periodAlreadyExists = bills.some((item) => item.period === entry.period);
+    setBills((prev) => [...prev, entry]);
+    setBillsUndo(null);
+    setBillsNotice(
+      periodAlreadyExists
+        ? {
+            text: `Zapisano odczyt z licznika za okres ${entry.period}. Uwaga: masz już wpis z tego okresu — do analizy liczony jest ostatni wpis.`,
+            tone: 'warn',
+          }
+        : {
+            text: `Zapisano odczyt z licznika za okres ${entry.period} wyłącznie w pamięci tej przeglądarki.`,
             tone: 'ok',
           },
     );
@@ -359,6 +383,8 @@ export function useLocalBills(operatorId: OperatorId, todayDate: string) {
     setBillTariff,
     billMonthsCount,
     setBillMonthsCount,
+    billEntryKind,
+    setBillEntryKind,
     billsChartMode,
     setBillsChartMode,
     billsNotice,
@@ -366,6 +392,7 @@ export function useLocalBills(operatorId: OperatorId, todayDate: string) {
     pendingImport,
     importInputRef,
     handleAddBill,
+    addDirectBill,
     handleDeleteBill,
     handleLoadSampleBills,
     handleClearBills,

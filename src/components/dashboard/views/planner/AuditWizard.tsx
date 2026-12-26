@@ -8,6 +8,7 @@ import {
   APPLIANCE_ROOM_ORDER,
   buildInventoryFromSurvey,
   computeApplianceAnnualKwh,
+  formatUsageNumber,
   searchAppliances,
   selectTopRefinementIds,
   type ApplianceAgeTier,
@@ -49,7 +50,7 @@ interface AuditWizardProps {
   ) => void;
 }
 
-const STEP_LABELS = ['Twój dom', 'Twoje sprzęty', 'Największe koszty'];
+const STEP_LABELS = ['Twój lokal', 'Twoje urządzenia', 'Największe koszty'];
 const TIERS: readonly ApplianceAgeTier[] = ['new', 'mid', 'old'];
 
 export function AuditWizard({
@@ -139,9 +140,11 @@ export function AuditWizard({
     return (annualKwh * operatorG11VariableBrutto) / 12 + liveFixed;
   }, [draftItems, operatorG11VariableBrutto, operatorId, survey.housing]);
 
-  const topRefineIds = useMemo(
-    () => selectTopRefinementIds(draftItems, 3),
-    [draftItems],
+  const [step3Ids, setStep3Ids] = useState<ApplianceId[]>(() =>
+    selectTopRefinementIds(draft?.items ?? initialItems, 3),
+  );
+  const [openCustomIds, setOpenCustomIds] = useState<Set<ApplianceId>>(
+    () => new Set(),
   );
 
   const searchResults = useMemo(
@@ -165,6 +168,9 @@ export function AuditWizard({
       setDraftItems(nextItems);
       appliedSurveyRef.current = survey;
       setSurveyDirty(false);
+    }
+    if (next === 3) {
+      setStep3Ids(selectTopRefinementIds(nextItems, 3));
     }
     setStep(next);
     emitDraft({ step: next, items: nextItems }, true);
@@ -338,7 +344,7 @@ export function AuditWizard({
         {step === 1 && (
           <div>
             <h2 ref={headingRef} tabIndex={-1} className="wizard-step-heading">
-              Krótko o Twoim domu (ok. 60 s)
+              Krótko o Twoim mieszkaniu lub domu (ok. 60 s)
             </h2>
             <p className="wizard-step-sub">
               Na tej podstawie od razu dobierzemy listę typowych sprzętów.
@@ -601,7 +607,7 @@ export function AuditWizard({
         {step === 2 && (
           <div>
             <h2 ref={headingRef} tabIndex={-1} className="wizard-step-heading">
-              Zaznacz swoje sprzęty ({enabledCount} z {APPLIANCE_CATALOG.length})
+              Zaznacz swoje urządzenia ({enabledCount} z {APPLIANCE_CATALOG.length})
             </h2>
             <p className="wizard-step-sub">
               Podstawowe urządzenia z Kroku 1 są już wybrane. Skorzystaj z
@@ -722,11 +728,11 @@ export function AuditWizard({
         {step === 3 && (
           <div>
             <h2 ref={headingRef} tabIndex={-1} className="wizard-step-heading">
-              {topRefineIds.length === 1
-                ? 'Sprawdź 1 najważniejszy sprzęt'
-                : topRefineIds.length < 5
-                  ? `Sprawdź ${topRefineIds.length} sprzęty, które kosztują najwięcej`
-                  : `Sprawdź ${topRefineIds.length} sprzętów, które kosztują najwięcej`}
+              {step3Ids.length === 1
+                ? 'Sprawdź 1 najważniejsze urządzenie'
+                : step3Ids.length < 5
+                  ? `Sprawdź ${step3Ids.length} urządzenia, które kosztują najwięcej`
+                  : `Sprawdź ${step3Ids.length} urządzeń, które kosztują najwięcej`}
             </h2>
             <p className="wizard-step-sub">
               Te urządzenia najbardziej wpływają na Twój rachunek. Pozostałe
@@ -736,7 +742,7 @@ export function AuditWizard({
             </p>
 
             <div className="wizard-refine-list">
-              {topRefineIds.map((id) => {
+              {step3Ids.map((id) => {
                 const spec = APPLIANCE_MAP[id];
                 const state = draftItems.find((i) => i.id === id);
                 if (!state) return null;
@@ -744,87 +750,186 @@ export function AuditWizard({
                 const monthlyPln = (annualKwh * operatorG11VariableBrutto) / 12;
 
                 return (
-                  <div key={id} className="wizard-refine-card">
+                  <div
+                    key={id}
+                    className={`wizard-refine-card ${state.enabled ? '' : 'is-disabled'}`}
+                  >
                     <div className="wizard-refine-head">
                       <span className="wizard-refine-title">
                         <ApplianceIcon id={id} size={18} />
                         {spec.name}
                       </span>
-                      <span className="wizard-refine-cost tabular">
-                        ok. {Math.round(monthlyPln)} zł/mies.
-                      </span>
-                    </div>
-
-                    <div className="wizard-refine-controls">
-                      <div className="audit-drawer-block">
-                        <span className="audit-drawer-label">Typ / wariant</span>
-                        <div className="seg-group" role="group" aria-label={`Wariant: ${spec.name}`}>
-                          {TIERS.map((tier) => (
-                            <button
-                              key={tier}
-                              type="button"
-                              className={`seg-btn ${state.tier === tier ? 'active' : ''}`}
-                              onClick={() =>
-                                updateDraftItem(id, {
-                                  tier,
-                                  customAnnualKwh: undefined,
-                                })
-                              }
-                            >
-                              {spec.tierLabels[tier]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {spec.minUsage !== spec.maxUsage && (
-                        <div className="audit-drawer-block">
-                          <span className="audit-drawer-label">
-                            Użycie: {spec.unitLabel}
+                      <div className="wizard-refine-head-right">
+                        {state.enabled ? (
+                          <span className="wizard-refine-cost tabular">
+                            ok. {Math.round(monthlyPln)} zł/mies.
                           </span>
-                          <div className="audit-stepper">
-                            <button
-                              type="button"
-                              className="audit-stepper-btn"
-                              aria-label={`Zmniejsz ${spec.name}`}
-                              disabled={state.usage <= spec.minUsage}
-                              onClick={() =>
-                                updateDraftItem(id, {
-                                  usage: state.usage - spec.stepUsage,
-                                  customAnnualKwh: undefined,
-                                })
-                              }
-                            >
-                              −
-                            </button>
-                            <span className="audit-stepper-val tabular">
-                              {state.usage} {spec.unitLabel.split(' ')[0]}
-                            </span>
-                            <button
-                              type="button"
-                              className="audit-stepper-btn"
-                              aria-label={`Zwiększ ${spec.name}`}
-                              disabled={state.usage >= spec.maxUsage}
-                              onClick={() =>
-                                updateDraftItem(id, {
-                                  usage: state.usage + spec.stepUsage,
-                                  customAnnualKwh: undefined,
-                                })
-                              }
-                            >
-                              +
-                            </button>
+                        ) : (
+                          <span className="wizard-refine-cost c-muted">
+                            Wyłączono
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="text-link-btn"
+                          onClick={() => toggleDraftItem(id)}
+                        >
+                          {state.enabled ? 'Nie mam tego' : 'Przywróć'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {state.enabled && (
+                      <>
+                        <div className="wizard-refine-controls">
+                          <div className="audit-drawer-block">
+                            <span className="audit-drawer-label">Typ / wariant</span>
+                            <div className="seg-group" role="group" aria-label={`Wariant: ${spec.name}`}>
+                              {TIERS.map((tier) => (
+                                <button
+                                  key={tier}
+                                  type="button"
+                                  className={`seg-btn ${state.tier === tier ? 'active' : ''}`}
+                                  onClick={() =>
+                                    updateDraftItem(id, {
+                                      tier,
+                                      customAnnualKwh: undefined,
+                                    })
+                                  }
+                                >
+                                  {spec.tierLabels[tier]}
+                                </button>
+                              ))}
+                            </div>
                           </div>
+
+                          {spec.minUsage !== spec.maxUsage ? (
+                            <div className="audit-drawer-block">
+                              <span className="audit-drawer-label">
+                                Użycie: {spec.unitLabel}
+                              </span>
+                              <div className="audit-stepper">
+                                <button
+                                  type="button"
+                                  className="audit-stepper-btn"
+                                  aria-label={`Zmniejsz ${spec.name}`}
+                                  disabled={state.usage <= spec.minUsage}
+                                  onClick={() =>
+                                    updateDraftItem(id, {
+                                      usage: state.usage - spec.stepUsage,
+                                      customAnnualKwh: undefined,
+                                    })
+                                  }
+                                >
+                                  −
+                                </button>
+                                <span className="audit-stepper-val tabular">
+                                  {formatUsageNumber(state.usage)} {spec.unitLabel.split(' ')[0]}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="audit-stepper-btn"
+                                  aria-label={`Zwiększ ${spec.name}`}
+                                  disabled={state.usage >= spec.maxUsage}
+                                  onClick={() =>
+                                    updateDraftItem(id, {
+                                      usage: state.usage + spec.stepUsage,
+                                      customAnnualKwh: undefined,
+                                    })
+                                  }
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="audit-drawer-block">
+                              <span className="audit-drawer-label">
+                                Skala: {spec.unitLabel}
+                              </span>
+                              <span className="audit-drawer-hint">
+                                Dobierz wariant obok lub podaj dokładne kWh poniżej.
+                              </span>
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                    <div className="audit-drawer-hint">
-                      {spec.tierHint[state.tier]}
-                    </div>
+                        <div className="audit-drawer-hint">
+                          {spec.tierHint[state.tier]}
+                        </div>
+                        <div className="wizard-custom-kwh-wrap">
+                          <button
+                            type="button"
+                            className="text-link-btn"
+                            onClick={() =>
+                              setOpenCustomIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(id)) next.delete(id);
+                                else next.add(id);
+                                return next;
+                              })
+                            }
+                          >
+                            {openCustomIds.has(id) || state.customAnnualKwh !== undefined
+                              ? 'Ukryj własne kWh/rok'
+                              : 'Znam dokładne kWh/rok (z etykiety)'}
+                          </button>
+                          {(openCustomIds.has(id) || state.customAnnualKwh !== undefined) && (
+                            <div className="wizard-custom-kwh-field">
+                              <label
+                                htmlFor={`wizard-custom-kwh-${id}`}
+                                className="audit-drawer-label"
+                              >
+                                Własne kWh/rok (10–50 000)
+                              </label>
+                              <input
+                                id={`wizard-custom-kwh-${id}`}
+                                className="bills-input audit-custom-kwh tabular"
+                                type="number"
+                                inputMode="numeric"
+                                min="10"
+                                max="50000"
+                                placeholder={String(annualKwh)}
+                                value={
+                                  state.customAnnualKwh !== undefined
+                                    ? String(state.customAnnualKwh)
+                                    : ''
+                                }
+                                onChange={(e) => {
+                                  const raw = e.target.value.trim();
+                                  if (raw === '') {
+                                    updateDraftItem(id, {
+                                      customAnnualKwh: undefined,
+                                    });
+                                    return;
+                                  }
+                                  const num = Number(raw);
+                                  if (
+                                    Number.isFinite(num) &&
+                                    num >= 10 &&
+                                    num <= 50000
+                                  ) {
+                                    updateDraftItem(id, {
+                                      customAnnualKwh: Math.round(num),
+                                    });
+                                  }
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}
             </div>
+            {enabledCount > step3Ids.length && (
+              <p className="wizard-more-hint">
+                Pozostałe {enabledCount - step3Ids.length} urządzeń przyjęliśmy
+                jako typowe średnie — każde z nich dostosujesz na kolejnym
+                ekranie (wynik).
+              </p>
+            )}
           </div>
         )}
       </div>

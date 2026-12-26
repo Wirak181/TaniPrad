@@ -272,7 +272,9 @@ export function MapView({
               natomiast bezpłatnie zmienić grupę taryfową (np. G11 na G12w) raz
               na 12 miesięcy u swojego operatora albo zmienić sprzedawcę samej
               energii. Zawsze sprawdzaj miesięczną opłatę handlową przed
-              podpisaniem umowy.
+              podpisaniem umowy. Dokładne godziny tańszej doliny dziennej w
+              G12/G12w (np. 13:00–15:00 lub 15:00–17:00) sprawdź w taryfie
+              swojego oddziału {operator.name}.
             </div>
 
             <div className="operator-links-label">

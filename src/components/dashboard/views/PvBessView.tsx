@@ -92,7 +92,7 @@ export function PvBessView({
       {mobileSubtabSwitch}
       <header className="hero-header">
         <div className="hero-eyebrow">
-          PROSUMENT NET-BILLING I BESS · {operator.name}
+          FOTOWOLTAIKA I MAGAZYN ENERGII · {operator.name}
         </div>
         <h1>
           {page.defaultTab === 'bess_pv'
@@ -100,18 +100,20 @@ export function PvBessView({
             : 'Fotowoltaika i kalkulator magazynu energii'}
         </h1>
         <p className="hero-subtitle">
-          Stawki sprzedaży PV (10:00–16:00), próg opłacalności magazynu i
-          porównanie roczne wszystkich taryf.
+          Ile dziś płacą za prąd ze słońca (10:00–16:00), czy opłaca się ładować
+          magazyn z sieci i porównanie roczne taryf.
         </p>
       </header>
 
       <section className="section-rule">
         <div className="split-grid">
           <div className="split-col-left">
-            <h2 className="col-heading">Fotowoltaika (Net-billing)</h2>
+            <h2 className="col-heading">
+              Fotowoltaika — sprzedaż nadwyżek (net-billing)
+            </h2>
             <p className="section-sub">
-              Stawki sprzedaży RCE netto (obcięcie ujemnych do 0,00 zł) w godz.
-              10:00–16:00.
+              Stawki godzinowe RCE netto w godz. 10:00–16:00 (ceny ujemne są
+              obcinane do 0,00 zł zgodnie z ustawą; depozyt prosumencki ×1,23).
             </p>
             {solarStats ? (
               <>
@@ -155,7 +157,9 @@ export function PvBessView({
           </div>
 
           <div className="split-col-right">
-            <h2 className="col-heading">Próg opłacalności cyklu BESS</h2>
+            <h2 className="col-heading">
+              Czy dziś ładować magazyn z sieci? (arbitraż BESS)
+            </h2>
             {bessKwh <= 0 ? (
               <div className="accent-note" style={{ marginTop: '1rem' }}>
                 Ustaw pojemność magazynu powyżej 0 kWh w kalkulatorze poniżej,
@@ -164,8 +168,10 @@ export function PvBessView({
             ) : (
               <>
                 <p className="section-sub">
-                  Dla magazynu {bessKwh} kWh: sprawność {bessTodayCheck.rtePct}% i
-                  koszt degradacji ogniw LFP.
+                  Dla magazynu {bessKwh} kWh: sprawność oddawania prądu (
+                  {bessTodayCheck.rtePct}% AC–DC–AC), przesył od strat (~
+                  {fmtPln(bessTodayCheck.gridLossCostPerKwh)}/kWh) i zużywanie
+                  baterii (LFP).
                 </p>
                 <div
                   className={`verdict-strip ${bessTodayCheck.profitableToChargeFromGrid ? 'is-save' : ''}`}
@@ -178,13 +184,13 @@ export function PvBessView({
                 </div>
                 <div className="sub-metrics-grid">
                   <div className="sub-metric-item">
-                    <div className="sub-metric-lbl">Degradacja LFP</div>
+                    <div className="sub-metric-lbl">Zużywanie baterii (LFP)</div>
                     <div className="sub-metric-val tabular">
                       ~{fmtPln(bessTodayCheck.degradationPerKwh)} / kWh
                     </div>
                   </div>
                   <div className="sub-metric-item">
-                    <div className="sub-metric-lbl">Minimalna różnica</div>
+                    <div className="sub-metric-lbl">Potrzebna różnica cen</div>
                     <div className="sub-metric-val tabular">
                       min. {fmtPln(bessTodayCheck.breakEvenSpreadPln)} / kWh
                     </div>
@@ -351,7 +357,7 @@ export function PvBessView({
 
             <div className="field">
               <div className="step-label">
-                <label htmlFor="calc-pv">4. Moc fotowoltaiki (PV)</label>
+                <label htmlFor="calc-pv">4. Moc fotowoltaiki (kWp)</label>
                 <span className="val tabular">{pvKwp} kWp</span>
               </div>
               <input
@@ -368,7 +374,9 @@ export function PvBessView({
 
             <div className="field">
               <div className="step-label">
-                <label htmlFor="calc-bess">5. Pojemność magazynu (BESS)</label>
+                <label htmlFor="calc-bess">
+                  5. Pojemność magazynu energii (kWh)
+                </label>
                 <span className="val tabular">{bessKwh} kWh</span>
               </div>
               <input
@@ -439,7 +447,7 @@ export function PvBessView({
               </div>
               <div className="scenario-item">
                 <div className="scenario-label">Aktywny</div>
-                <div className="scenario-sub">automatyka EMS</div>
+                <div className="scenario-sub">automatyczne sterowanie (EMS)</div>
                 <div className="scenario-val tabular">
                   {savings.optimisticAnnualSavingsPln >= 0 ? '+' : ''}
                   {savings.optimisticAnnualSavingsPln.toLocaleString('pl-PL')} zł
@@ -488,7 +496,7 @@ export function PvBessView({
             <div className="sub-metrics-grid">
               <div className="sub-metric-item">
                 <div className="sub-metric-lbl">
-                  Zwrot magazynu (PV + arbitraż)
+                  Zwrot magazynu (własny prąd PV + tanie ładowanie)
                 </div>
                 <div className="sub-metric-val tabular">
                   {savings.bessPaybackYears !== null
@@ -617,7 +625,8 @@ export function PvBessView({
               <div className="method-body">
                 <div>
                   • <strong>Stawki rynkowe:</strong> {totalSampleDays} dób PSE
-                  (RCE), +23% VAT i marża sprzedawcy 0,06 zł/kWh.
+                  (RCE jako publiczne przybliżenie giełdy TGE RDN Fixing I),
+                  +23% VAT i rynkowa marża sprzedawcy 0,10 zł/kWh brutto.
                 </div>
                 <div>
                   • <strong>Dystrybucja i opłaty stałe:</strong> {operator.name}{' '}
@@ -626,13 +635,17 @@ export function PvBessView({
                   {Math.round(savings.fixedAnnualPln / 12)} zł/mies.
                 </div>
                 <div>
-                  • <strong>PV i BESS:</strong> 950 kWh/kWp rocznie, sprawność
-                  cyklu AC–DC–AC 86%, degradacja ogniw LFP (4 500 cykli przy 80%
-                  DoD).
+                  • <strong>Fotowoltaika i magazyn (PV / BESS):</strong> 950
+                  kWh/kWp rocznie, depozyt prosumencki ×1,23 rozliczający
+                  wyłącznie energię czynną (bez dystrybucji), sprawność
+                  oddawania prądu 86% AC–DC–AC, koszt przesyłu od strat oraz
+                  zużywanie ogniw LFP (4 500 cykli przy 80% DoD).
                 </div>
                 <div>
-                  • <strong>G12 i G12w:</strong> G12 obejmuje noce i 13:00–15:00
-                  (dni robocze); G12w dodaje weekendy i święta ustawowe.
+                  • <strong>G12 i G12w:</strong> G12 obejmuje noce i dolinę
+                  dzienną (zwykle 13:00–15:00 w dni robocze — dokładne godziny
+                  zależą od oddziału OSD); G12w dodaje weekendy i święta
+                  ustawowe.
                 </div>
               </div>
             </details>

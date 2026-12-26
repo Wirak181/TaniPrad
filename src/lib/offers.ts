@@ -1,11 +1,11 @@
-import type { OperatorId } from './energy';
+import { DEFAULT_DYNAMIC_MARGIN_BRUTTO, type OperatorId } from './energy.ts';
 
 /**
  * Bazowa marża sprzedawcy (zł/kWh brutto) używana w silniku calculateSeasonalSavings
- * (zob. dynMargin w src/lib/energy.ts). Porównywarka realnych sprzedawców liczy
+ * (zob. DEFAULT_DYNAMIC_MARGIN_BRUTTO w src/lib/energy.ts). Porównywarka realnych sprzedawców liczy
  * różnicę względem tej bazy, aby pokazać uczciwy wynik vs G11 dla każdej oferty.
  */
-export const BASELINE_DYNAMIC_MARGIN_BRUTTO = 0.06;
+export const BASELINE_DYNAMIC_MARGIN_BRUTTO = DEFAULT_DYNAMIC_MARGIN_BRUTTO;
 
 export type OfferId = 'tauron' | 'pstryk' | 'enea' | 'energa' | 'pge' | 'eon';
 

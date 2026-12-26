@@ -142,11 +142,14 @@ export function EvView({
               />
             </div>
 
-            {evSession.highPowerWarning && (
+            {evSession.highPowerWarning && evSession.chargerWarningText && (
               <div className="accent-note warn">
-                <strong>Uwaga (11 kW):</strong> przy zabezpieczeniu 25A
-                jednoczesna praca Wallboxa 11 kW i piekarnika lub pompy ciepła
-                może wyłączyć bezpiecznik.
+                <strong>
+                  {evSession.chargerWarningKind === 'single_phase_32a'
+                    ? 'Uwaga (7,4 kW · 1-faza, 32 A):'
+                    : 'Uwaga (11 kW · 3-fazy, 3×16 A):'}
+                </strong>{' '}
+                {evSession.chargerWarningText}
               </div>
             )}
           </div>
@@ -202,6 +205,10 @@ export function EvView({
                     </div>
                   </div>
                 </div>
+                <p className="verdict-strip-note tabular">
+                  Założenie: 18 kWh/100 km (lato ~15, zima ~22–25 kWh) +{' '}
+                  {evSession.lossPct}% strat ładowarki pokładowej.
+                </p>
 
                 <div className="ev-g11-compare tabular">
                   W taryfie G11 ({operator.name}):{' '}

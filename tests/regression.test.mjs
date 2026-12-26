@@ -7,6 +7,7 @@ import {
   calculateEvSession,
   calculateSeasonalSavings,
   computeG12BreakEvenPct,
+  computeMeterReadingEstimate,
   detectOperatorByZip,
   estimateBillCheck,
   estimateMonthlyFixedFeeBrutto,
@@ -626,4 +627,64 @@ test('Regresja: stress-test dyscypliny (habitLevel) i próg opłacalności G12/G
     sAuto.costDynamicNoBess <= sMod.costDynamicNoBess &&
       sMod.costDynamicNoBess <= sNone.costDynamicNoBess,
   );
+});
+
+test('Regresja: analyzeUserBills oddziela prognozy/wyrównania i wykrywa anomalie stawki oraz computeMeterReadingEstimate', () => {
+  // Mieszanka: 2 odczyty rzeczywiste + 1 zawyżona prognoza -> prognoza pominięta w średniej stawce
+  const mixed = analyzeUserBills(
+    [
+      { id: '1', period: '2026-09', kwh: 200, amountPln: 240, tariff: 'G11', entryKind: 'actual' },
+      { id: '2', period: '2026-10', kwh: 200, amountPln: 240, tariff: 'G11', entryKind: 'actual' },
+      { id: '3', period: '2026-11', kwh: 100, amountPln: 400, tariff: 'G11', entryKind: 'forecast' },
+    ],
+    'tauron',
+  );
+  assert.equal(mixed.billCount, 3);
+  assert.equal(mixed.actualBillCount, 2);
+  assert.equal(mixed.nonActualBillCount, 1);
+  assert.equal(mixed.excludedFromRateCount, 1);
+  assert.equal(mixed.onlyForecasts, false);
+  assert.equal(mixed.effectiveRatePerKwh, 1.2);
+  assert.equal(mixed.hasAnomalyRate, false);
+
+  // Same prognozy -> ostrzeżenie onlyForecasts
+  const onlyF = analyzeUserBills(
+    [{ id: '1', period: '2026-11', kwh: 250, amountPln: 300, tariff: 'G11', entryKind: 'forecast' }],
+    'tauron',
+  );
+  assert.equal(onlyF.onlyForecasts, true);
+  assert.ok(onlyF.insights.some((t) => t.includes('prognozy lub rozliczenia wyrównawcze')));
+
+  // Nadpłata i dopłata wyrównawcza -> hasAnomalyRate
+  const overpaid = analyzeUserBills(
+    [{ id: '1', period: '2026-10', kwh: 500, amountPln: 40, tariff: 'G11', entryKind: 'actual' }],
+    'tauron',
+  );
+  assert.equal(overpaid.hasAnomalyRate, true);
+  const underpaid = analyzeUserBills(
+    [{ id: '1', period: '2026-10', kwh: 300, amountPln: 900, tariff: 'G11', entryKind: 'actual' }],
+    'tauron',
+  );
+  assert.equal(underpaid.hasAnomalyRate, true);
+
+  // Kalkulator 2 stanów licznika
+  const est30 = computeMeterReadingEstimate({
+    startKwh: 1000,
+    endKwh: 1180,
+    days: 30,
+    operatorId: 'tauron',
+    phases: 1,
+  });
+  assert.equal(est30.usedKwh, 180);
+  assert.equal(est30.annualKwh, 2190);
+  assert.equal(est30.isShortWindow, false);
+
+  const est7 = computeMeterReadingEstimate({
+    startKwh: 1000,
+    endKwh: 1042,
+    days: 7,
+    operatorId: 'tauron',
+    phases: 1,
+  });
+  assert.equal(est7.isShortWindow, true);
 });

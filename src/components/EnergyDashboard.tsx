@@ -747,6 +747,7 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
       peakBrutto: peak,
       bessKwh,
       bessCostPln,
+      operatorId: prefs.operatorId,
     });
   }, [
     todaySummary,
@@ -754,6 +755,7 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
     bundle.rollingPeakBrutto,
     bessKwh,
     bessCostPln,
+    prefs.operatorId,
   ]);
 
   const savings = useMemo(
@@ -1333,6 +1335,8 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
             onChangeBillTariff={billsState.setBillTariff}
             billMonthsCount={billsState.billMonthsCount}
             onChangeBillMonths={billsState.setBillMonthsCount}
+            billEntryKind={billsState.billEntryKind}
+            onChangeBillEntryKind={billsState.setBillEntryKind}
             billsChartMode={billsState.billsChartMode}
             onChangeBillsChartMode={billsState.setBillsChartMode}
             billsNotice={billsState.billsNotice}
@@ -1340,6 +1344,7 @@ export default function EnergyDashboard({ page, bundle: initialBundle }: Props) 
             pendingImport={billsState.pendingImport}
             importInputRef={billsState.importInputRef}
             onAddBill={billsState.handleAddBill}
+            onAddDirectBill={billsState.addDirectBill}
             onDeleteBill={billsState.handleDeleteBill}
             onLoadSampleBills={billsState.handleLoadSampleBills}
             onClearBills={billsState.handleClearBills}

@@ -175,6 +175,10 @@ export function sanitizeBillEntries(
       rawMonths !== undefined && VALID_BILL_MONTHS.includes(rawMonths)
         ? rawMonths
         : 1;
+    const entryKind =
+      rec.entryKind === 'forecast' || rec.entryKind === 'settlement'
+        ? rec.entryKind
+        : 'actual';
     const entry: UserBillEntry = {
       id,
       period: rec.period as string,
@@ -182,6 +186,7 @@ export function sanitizeBillEntries(
       amountPln,
       tariff: rec.tariff as BillTariffType,
       monthsCount,
+      entryKind,
     };
     if (dedupePeriods) {
       if (byPeriod.has(entry.period)) duplicatePeriods += 1;

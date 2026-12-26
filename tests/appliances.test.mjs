@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   APPLIANCE_CATALOG,
+  APPLIANCE_MAP,
   APPLIANCE_ROOM_ORDER,
   buildInventoryFromSurvey,
   buildPresetInventory,
@@ -646,4 +647,63 @@ test('Appliances: computePlannerSavingsSummary wyklucza głośne sprzęty w nocy
   assert.equal(res.totalTodayCycleSavingPln, 1.5);
   assert.equal(res.totalAnnualStableSavingPln, 120);
   assert.equal(res.hasEligibleWindow, true);
+});
+
+test('Appliances: metraż m² dla heat_pump i electric_heating oraz migracja starego usage=1', () => {
+  const studioEl = buildInventoryFromSurvey({
+    housing: 'studio',
+    residents: 1,
+    heating: 'electric',
+    waterHeating: 'non_electric',
+    cooking: 'electric',
+  }).find((i) => i.id === 'electric_heating');
+  assert.equal(studioEl.usage, 30);
+  assert.equal(
+    computeApplianceAnnualKwh(APPLIANCE_MAP.electric_heating, studioEl),
+    1800,
+  );
+  const studioElMid = { ...studioEl, tier: 'mid' };
+  assert.equal(
+    computeApplianceAnnualKwh(APPLIANCE_MAP.electric_heating, studioElMid),
+    2700,
+  );
+
+  const houseHp = buildInventoryFromSurvey({
+    housing: 'house',
+    residents: 4,
+    heating: 'heat_pump',
+    waterHeating: 'non_electric',
+    cooking: 'electric',
+  }).find((i) => i.id === 'heat_pump');
+  assert.equal(houseHp.usage, 140);
+  assert.equal(
+    computeApplianceAnnualKwh(APPLIANCE_MAP.heat_pump, houseHp),
+    4760,
+  );
+
+  const migrated = migratePersistedAudit(
+    {
+      version: 2,
+      presetId: 'custom',
+      survey: {
+        housing: 'house',
+        residents: 4,
+        heating: 'heat_pump',
+        waterHeating: 'non_electric',
+        cooking: 'electric',
+      },
+      items: [
+        { id: 'heat_pump', enabled: true, tier: 'mid', usage: 1 },
+        { id: 'electric_heating', enabled: false, tier: 'mid', usage: 1 },
+      ],
+      completedWizard: true,
+    },
+    null,
+    null,
+  );
+  assert.equal(migrated.state.items.find((i) => i.id === 'heat_pump')?.usage, 140);
+  assert.equal(
+    migrated.state.items.find((i) => i.id === 'electric_heating')?.usage,
+    50,
+  );
 });

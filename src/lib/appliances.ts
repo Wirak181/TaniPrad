@@ -850,17 +850,17 @@ export const APPLIANCE_CATALOG: ApplianceSpec[] = [
     model: 'annual_24_7',
     houseOnly: true,
     loudAtNight: false,
-    unitLabel: 'dom',
-    defaultUsage: 1,
-    minUsage: 1,
-    maxUsage: 1,
-    stepUsage: 1,
-    tierValues: { new: 3200, mid: 4800, old: 6800 },
+    unitLabel: 'm² domu',
+    defaultUsage: 140,
+    minUsage: 60,
+    maxUsage: 260,
+    stepUsage: 10,
+    tierValues: { new: 25, mid: 34, old: 48 },
     tierLabels: { new: 'Nowy dom', mid: 'Średni dom', old: 'Starszy dom' },
     tierHint: {
-      new: 'Dobrze ocieplony ~120 m² (~3 200 kWh/rok)',
-      mid: 'Typowy dom ~140 m² (~4 800 kWh/rok)',
-      old: 'Duży lub starszy budynek (~6 800 kWh/rok)',
+      new: 'Dobrze ocieplony dom (~25 kWh/m²/rok z CWU)',
+      mid: 'Typowy dom (~34 kWh/m²/rok z CWU)',
+      old: 'Starszy lub słabiej ocieplony budynek (~48 kWh/m²/rok)',
     },
     defaultHourlyWeights: rangeWeights([
       [6, 0.12],
@@ -883,17 +883,17 @@ export const APPLIANCE_CATALOG: ApplianceSpec[] = [
     group: 'shiftable',
     model: 'annual_24_7',
     loudAtNight: false,
-    unitLabel: 'lokal',
-    defaultUsage: 1,
-    minUsage: 1,
-    maxUsage: 1,
-    stepUsage: 1,
-    tierValues: { new: 4500, mid: 7500, old: 11500 },
-    tierLabels: { new: '~50 m²', mid: '~80 m²', old: '>110 m²' },
+    unitLabel: 'm² lokalu',
+    defaultUsage: 50,
+    minUsage: 20,
+    maxUsage: 160,
+    stepUsage: 10,
+    tierValues: { new: 60, mid: 90, old: 125 },
+    tierLabels: { new: 'Dobrze ociepl.', mid: 'Średnia izol.', old: 'Kamienica' },
     tierHint: {
-      new: 'Mieszkanie / małe lokum ~50 m² (~4 500 kWh/rok)',
-      mid: 'Duże mieszkanie / mały dom ~80 m² (~7 500 kWh/rok)',
-      old: 'Kamienica / większy dom >110 m² (~11 500 kWh/rok)',
+      new: 'Nowe budownictwo / dobra izolacja (~60 kWh/m²/rok)',
+      mid: 'Typowe mieszkanie lub dom (~90 kWh/m²/rok)',
+      old: 'Kamienica / starszy budynek bez ocieplenia (~125 kWh/m²/rok)',
     },
     defaultHourlyWeights: rangeWeights([
       [6, 0.12],
@@ -1400,6 +1400,24 @@ export function buildInventoryFromSurvey(
       }
     }
 
+    if (
+      (spec.id === 'heat_pump' || spec.id === 'electric_heating') &&
+      (!hasPrevSurvey || (housingChanged && prev?.customAnnualKwh === undefined))
+    ) {
+      usage =
+        spec.id === 'heat_pump'
+          ? isStudio
+            ? 60
+            : isHouse
+              ? 140
+              : 70
+          : isStudio
+            ? 30
+            : isHouse
+              ? 110
+              : 50;
+    }
+
     if (!hasPrevSurvey) {
       if (spec.id === 'standby') tier = prev?.tier ?? standbyTier;
       if (spec.id === 'electric_heating') tier = prev?.tier ?? (isHouse ? 'mid' : 'new');
@@ -1543,6 +1561,11 @@ export function computeApplianceAnnualKwh(
   }
 }
 
+export function formatUsageNumber(usage: number): string {
+  const rounded = Number.isFinite(usage) ? Number(usage.toFixed(2)) : 0;
+  return String(rounded).replace('.', ',');
+}
+
 export function formatApplianceUsageSummary(
   spec: ApplianceSpec,
   state: Pick<ApplianceUserState, 'tier' | 'usage' | 'customAnnualKwh' | 'portionFactor'>,
@@ -1565,7 +1588,7 @@ export function formatApplianceUsageSummary(
   if (spec.model === 'cycles_week' && state.usage < 1) {
     return `${tierLabel} · ${Math.max(1, Math.round(state.usage * 4))}×/mies.${portionNote}`;
   }
-  const usageLabel = String(state.usage).replace('.', ',');
+  const usageLabel = formatUsageNumber(state.usage);
   return `${tierLabel} · ${usageLabel} ${spec.unitLabel}${portionNote}`;
 }
 
@@ -2365,7 +2388,9 @@ function sanitizeItemList(
         : 'mid';
     const usage =
       typeof rec.usage === 'number' && Number.isFinite(rec.usage)
-        ? Math.max(spec.minUsage, Math.min(spec.maxUsage, rec.usage))
+        ? (id === 'heat_pump' || id === 'electric_heating') && rec.usage < spec.minUsage
+          ? spec.defaultUsage
+          : Math.max(spec.minUsage, Math.min(spec.maxUsage, rec.usage))
         : spec.defaultUsage;
     const customAnnualKwh =
       typeof rec.customAnnualKwh === 'number' &&

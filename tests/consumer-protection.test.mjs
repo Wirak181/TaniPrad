@@ -15,6 +15,7 @@ import {
 import {
   buildPresetInventory,
   calculateHomeAudit,
+  formatUsageNumber,
 } from '../src/lib/appliances.ts';
 import {
   evaluateMeterTariffs,
@@ -520,7 +521,7 @@ test('Psychologia #23 (Etap U3): jednostki w stepperze ApplianceRow i spójne CT
     'utf8',
   );
   assert.ok(row.includes('audit-stepper-val tabular'));
-  assert.ok(row.includes("{state.usage} {spec.unitLabel.split(' ')[0]}"));
+  assert.ok(row.includes("{formatUsageNumber(state.usage)} {spec.unitLabel.split(' ')[0]}"));
 
   for (const rel of [
     'src/components/dashboard/views/TodayView.tsx',
@@ -570,4 +571,126 @@ test('Psychologia #24: profil Mieszkanie (1f) w TodayView i brak podwójnego prz
     false,
     `Podwójne przeczenie w slipScenarioLabel: ${check.slipScenarioLabel}`,
   );
+});
+
+test('Psychologia #25: zamrożone karty w Kroku 3, brak znikania wierszy w ApplianceAuditPanel i polski przecinek', () => {
+  assert.equal(formatUsageNumber(3.5), '3,5');
+  assert.equal(formatUsageNumber(1), '1');
+  assert.equal(formatUsageNumber(0.25), '0,25');
+
+  const wizard = fs.readFileSync(
+    path.join(rootDir, 'src/components/dashboard/views/planner/AuditWizard.tsx'),
+    'utf8',
+  );
+  assert.ok(wizard.includes('useState<ApplianceId[]>'));
+  assert.ok(wizard.includes('step3Ids'));
+  assert.equal(wizard.includes('useMemo(() => selectTopRefinementIds'), false);
+  assert.ok(wizard.includes('Nie mam tego'));
+  assert.ok(wizard.includes('Przywróć'));
+  assert.ok(wizard.includes('formatUsageNumber(state.usage)'));
+
+  const panel = fs.readFileSync(
+    path.join(
+      rootDir,
+      'src/components/dashboard/views/planner/ApplianceAuditPanel.tsx',
+    ),
+    'utf8',
+  );
+  assert.ok(panel.includes('pinnedOrderIds'));
+  assert.ok(panel.includes('Ułóż od najdroższych'));
+  assert.ok(panel.includes('expandedIds.has(i.spec.id)'));
+});
+
+test('Psychologia #26 (P1+P2): obsługa prognoz w BillsView/TodayView i spójna edycja w AuditWizard/ApplianceRow', () => {
+  const bills = fs.readFileSync(
+    path.join(rootDir, 'src/components/dashboard/views/BillsView.tsx'),
+    'utf8',
+  );
+  assert.ok(bills.includes('Odczyt rzeczywisty'));
+  assert.ok(bills.includes('Prognoza (zaliczka)'));
+  assert.ok(bills.includes('Rozliczenie (wyrównanie)'));
+  assert.ok(bills.includes('Policz realne zużycie z 2 stanów licznika'));
+
+  const today = fs.readFileSync(
+    path.join(rootDir, 'src/components/dashboard/views/TodayView.tsx'),
+    'utf8',
+  );
+  assert.ok(today.includes('faktury prognozowane'));
+
+  const panel = fs.readFileSync(
+    path.join(
+      rootDir,
+      'src/components/dashboard/views/planner/ApplianceAuditPanel.tsx',
+    ),
+    'utf8',
+  );
+  assert.ok(panel.includes('Pokaż i dostosuj pozostałe'));
+  assert.ok(panel.includes('faktury prognozowanej'));
+
+  const wizard = fs.readFileSync(
+    path.join(
+      rootDir,
+      'src/components/dashboard/views/planner/AuditWizard.tsx',
+    ),
+    'utf8',
+  );
+  assert.ok(wizard.includes('Znam dokładne kWh/rok'));
+  assert.ok(wizard.includes('spec.minUsage !== spec.maxUsage'));
+});
+
+test('Psychologia #27 (Etap M2): zrozumiały język bez surowego żargonu i spójna marża 0,10 w PvBessView', () => {
+  const pv = fs.readFileSync(
+    path.join(rootDir, 'src/components/dashboard/views/PvBessView.tsx'),
+    'utf8',
+  );
+  assert.equal(pv.includes('0,06 zł/kWh'), false);
+  assert.ok(pv.includes('0,10 zł/kWh'));
+  assert.ok(pv.includes('Czy dziś ładować magazyn z sieci?'));
+  assert.ok(pv.includes('Zużywanie baterii (LFP)'));
+  assert.ok(pv.includes('TGE RDN Fixing I'));
+  assert.ok(pv.includes('depozyt prosumencki ×1,23'));
+
+  const today = fs.readFileSync(
+    path.join(rootDir, 'src/components/dashboard/views/TodayView.tsx'),
+    'utf8',
+  );
+  assert.ok(today.includes('TGE RDN'));
+
+  const bills = fs
+    .readFileSync(
+      path.join(rootDir, 'src/components/dashboard/views/BillsView.tsx'),
+      'utf8',
+    )
+    .replace(/\s+/g, ' ');
+  assert.ok(bills.includes('Rozliczenie energii czynnej'));
+  assert.ok(bills.includes('zwykłe gniazdka'));
+  assert.equal(bills.includes('LOCALSTORAGE'), false);
+
+  const map = fs.readFileSync(
+    path.join(rootDir, 'src/components/dashboard/views/MapView.tsx'),
+    'utf8',
+  );
+  assert.ok(map.includes('oddziału'));
+});
+
+test('Psychologia #28 (Etap M3): /metodologia zawiera rozróżnienie RCE vs TGE RDN, wzory BESS/net-billing/G12 i akcyzę', () => {
+  const metod = fs
+    .readFileSync(path.join(rootDir, 'src/app/metodologia/page.tsx'), 'utf8')
+    .replace(/\s+/g, ' ');
+  for (const required of [
+    'TGE RDN Fixing I',
+    'akcyza',
+    '0,10 zł/kWh',
+    'Depozyt_roczny',
+    '1 / RTE',
+    '32 A',
+    '40,3%',
+    'doc-formula',
+    'prognozowanych',
+  ]) {
+    assert.ok(
+      metod.includes(required),
+      `Brak wymaganego elementu "${required}" w /metodologia`,
+    );
+  }
 });

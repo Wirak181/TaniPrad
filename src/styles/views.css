@@ -647,9 +647,99 @@ details[open] > summary .faq-chevron {
 /* --- WIDOK 5: MOJE RACHUNKI --- */
 .bills-form {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem 1rem;
+  align-items: end;
+}
+
+.bills-form-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.calc-forecast-hint {
+  margin: 0.5rem 0 0;
+  font-size: var(--text-xs);
+  line-height: var(--lh-normal);
+  color: var(--color-text-muted);
+}
+
+.bill-kind-badge {
+  display: inline-block;
+  padding: 0.125rem 0.4375rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--color-hairline);
+  background: var(--color-bg-surface);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.bill-kind-badge.is-non-actual {
+  border-color: var(--color-status-mid);
+  background: var(--color-bg-canvas);
+  color: var(--color-navy-900);
+}
+
+.meter-reading-box {
+  margin-top: 1rem;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-canvas);
+}
+
+.meter-reading-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 0;
+  background: transparent;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-brand-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.meter-reading-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.meter-reading-body {
+  padding: 0 1rem 1rem;
+  border-top: 1px solid var(--color-hairline);
+}
+
+.meter-reading-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.75rem;
   align-items: end;
+  padding-top: 0.875rem;
+}
+
+.meter-reading-result {
+  margin-top: 0.875rem;
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--color-brand-primary);
+  background: var(--color-bg-surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+}
+
+.meter-reading-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
 }
 
 .bills-kpi-grid {
@@ -924,7 +1014,8 @@ details[open] > summary .faq-chevron {
 
   .scenario-grid,
   .sub-metrics-grid,
-  .bills-form {
+  .bills-form,
+  .meter-reading-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -1650,6 +1741,18 @@ html[data-audit-saved='1'] .audit-wizard-ssr {
   gap: 0.75rem;
 }
 
+.wizard-refine-card.is-disabled {
+  opacity: 0.72;
+}
+
+.wizard-refine-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .wizard-refine-head {
   display: flex;
   align-items: center;
@@ -1679,6 +1782,27 @@ html[data-audit-saved='1'] .audit-wizard-ssr {
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 1rem 1.5rem;
+}
+
+.wizard-custom-kwh-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.wizard-custom-kwh-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  max-width: 14rem;
+}
+
+.wizard-more-hint {
+  margin: 0.875rem 0 0;
+  font-size: var(--text-xs);
+  line-height: var(--lh-normal);
+  color: var(--color-text-muted);
 }
 
 /* Kompaktowy 1-linijkowy pasek szacunku w Krokach 1–3 */
